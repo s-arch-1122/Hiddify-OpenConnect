@@ -2,15 +2,15 @@
 
 ## 1. Короткий ответ
 
-**Текущее состояние:** пайплайн с камуфляжем ocserv работает — шаг вендоринга
-библиотеки и компиляция патченного стека `openconnect` проходят, — и дошёл до тестов
-конвертера. Тесты поймали ошибку в разборе ссылки: голая форма флага (`?no_udp&pfs`)
-читалась как `false`, потому что `openConnectBool` смотрел только на значение
-(`1/true/yes/on`) и не считал само наличие ключа. Исправлено, патч конвертера пересобран,
-тесты теперь настоящий гейт (раньше шаг был `continue-on-error` и падение не мешало
-сборке). Разбор камуфляжа при этом проверку прошёл: и `?secret=…`, и голая форма
-`?СЕКРЕТ` дают верный `CamouflageSecret`, а секрет не попадает в `Server`. Нужен ещё
-один прогон workflow.
+**Текущее состояние:** сборка r10 прошла, APK установлен, но к серверу с камуфляжем не
+подключается — пространный лог ядра это подтверждает и объясняет (раздел «Инцидент: секрет
+не доходил до сервера»): секрет не дописывался в запрос, потому что первый вариант патча
+оборачивал не тот HTTP-клиент. Это ошибка патча, не сервера и не ссылки. Патч переписан
+(r11): теперь обёртка стоит в `wrapHTTPTransport` — единственной точке, через которую
+проходят все клиенты библиотеки, включая тот, которым уходит XMLPOST. Остальное проверено
+и работает: конвертер выдаёт `"camouflage_secret":"mysecretZOV"` в готовом конфиге
+sing-box, тесты конвертера — гейт, вендоринг библиотеки и компиляция патченного стека
+проходят. Нужен один прогон workflow r11.
 
 **APK здесь не собран, и собрать его в этой среде по-прежнему нельзя.** Сети нет,
 инструментов сборки нет. Вариант «дать среде доступ к github.com / pub.dev /
@@ -54,7 +54,8 @@ git-объектов и чтением конкретных файлов. Рез
   (`camouflage_secret`) в `option.OpenConnectEndpointOptions` и передача его в
   `openconnect.ClientOptions` (см. раздел 5, «Камуфляж ocserv»).
 - `patches/sing-openconnect-camouflage.patch` — `CamouflageSecret` в `ClientOptions` и
-  `RoundTripper`, который дописывает секрет в query каждого HTTP-запроса.
+  `RoundTripper`, который дописывает секрет в query каждого HTTP-запроса; ставится он внутри
+  `wrapHTTPTransport`, через который проходят все HTTP-клиенты библиотеки.
 
 Регистрация именно в `endpointParsers`, а не в `configTypes` — правильный выбор:
 openconnect в sing-box 1.13 — это endpoint, а не outbound.
@@ -221,9 +222,17 @@ link: github.com/sagernet/sing-box/experimental/libbox/internal/oomprofile:
 jobs` перезапускают тот же коммит workflow, поэтому новый текст шага не
 исполняется. Признак виден прямо в логе: GitHub печатает исполняемый скрипт шага,
 и там оставалось `cd app/hiddify-core`. Для проверки актуальности в файл добавлен
-первый шаг `Workflow revision` — сейчас он печатает `workflow revision r9 …`; если в
+первый шаг `Workflow revision` — сейчас он печатает `workflow revision r11 …`; если в
 логе другая цифра или строки нет, исполняется старая копия файла. Новый файл
 подхватывает только **Run workflow**, а не Re-run.
+
+Второе недоразумение того же рода — поле `ref` в форме запуска. Оно про версию
+**оригинального** `hiddify/hiddify-app` (`v5.9.15`), а не про ветку вашего репозитория:
+своя ветка (`v5.9.15_OpenConnect` и подобные) приводит к трём ретраям `git fetch` внутри
+`actions/checkout` и к непонятному `The process '/usr/bin/git' failed with exit code 1`.
+Ваши патчи и так берутся из вашего репозитория — отдельная ветка для сборки не нужна.
+Теперь перед чекаутом стоит шаг `The requested ref exists upstream`, который отвечает на
+это прямо и печатает список последних тегов upstream.
 
 ### Инцидент: `CHANNEL` оказался занят дважды (исправлено)
 
@@ -284,11 +293,41 @@ if serverURL.RawQuery != "" || serverURL.Fragment != "" {
 |---|---|---|
 | конвертер ссылки | `patches/ray2sing-openconnect.patch` | `secret=` / `camouflage=` / `camouflage_secret=`, а также голый ключ в query (`?СЕКРЕТ`) — как в URL ocserv |
 | опции и клиент sing-box | `patches/hiddify-sing-box-camouflage.patch` | поле `CamouflageSecret` (`json:"camouflage_secret"`) в `option.OpenConnectEndpointOptions` и передача в `openconnect.ClientOptions`; поле server остаётся без query |
-| библиотека | `patches/sing-openconnect-camouflage.patch` | в `ClientOptions` появляется `CamouflageSecret`, а `newHTTPClient` оборачивает transport в `RoundTripper`, который дописывает секрет в query **каждого** запроса (первый POST, формы, повторная аутентификация) |
+| библиотека | `patches/sing-openconnect-camouflage.patch` | в `ClientOptions` появляется `CamouflageSecret`, а `wrapHTTPTransport` оборачивает transport в `RoundTripper`, который дописывает секрет в query **каждого** запроса (первый POST, формы, повторная аутентификация) |
 
 Почему RoundTripper, а не query прямо в `Server`: `parseServerURL` проверяет `Server` на
 входе, и разрешать там query — значит пустить секрет в конфиг, логи и экспорт профиля.
 Обёртка transport оставляет `Server` чистым: секрет живёт только в памяти клиента.
+
+Почему обёртка ставится в `wrapHTTPTransport`, а не в `newHTTPClient` (так было в первой
+версии патча, и это была ошибка — см. «Инцидент: секрет не доходил до сервера»):
+`c.httpClient` в этой библиотеке запросы **не отправляет**, он лишь шаблон — общий
+`*http.Transport` и cookie-jar. Отправляют производные клиенты, каждый свой:
+
+```go
+// anyconnect_auth.go, newAnyConnectFrontend — через этот клиент уходит XMLPOST
+authenticationClient := &http.Client{
+    Transport: client.wrapHTTPTransport(client.httpTransport),
+    Jar:       client.httpClient.Jar,
+    CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+}
+```
+
+`wrapHTTPTransport` (файл `oidc.go`) — единственная общая точка у `newHTTPClient`,
+`newAnyConnectFrontend`, `newPinnedHTTPClient` и клиента host scan. Поэтому одна правка там
+покрывает все пути, и секрет попадает и в XMLPOST, и в формы, и в повторную аутентификацию:
+
+```go
+func (c *Client) wrapHTTPTransport(transport http.RoundTripper) http.RoundTripper {
+	if c.options.CamouflageSecret != "" {
+		transport = &camouflageSecretRoundTripper{base: transport, secret: c.options.CamouflageSecret}
+	}
+	if c.options.Token == nil || c.options.Token.Mode != TokenModeOIDC {
+		return transport
+	}
+	return &oidcBearerRoundTripper{base: transport, token: c.options.Token.Secret}
+}
+```
 
 Вендоринг: пропатченное дерево библиотеки кладётся в
 `hiddify-sing-box/replace/sing-openconnect` и подключается через `replace`. Директива
@@ -317,13 +356,69 @@ if serverURL.RawQuery != "" || serverURL.Fragment != "" {
 
 - Если форк обновят на другую версию `sing-openconnect`, патч может разойтись с новым
   кодом. Молча это не пройдёт: шаг вендоринга накладывает патч с `--check` и проверяет
-  результат (`grep CamouflageSecret`, `grep camouflageSecretRoundTripper`), а при расхождении
-  падает с внятным сообщением. Перепривязка к коммиту не нужна — источник берётся из
-  кэша модулей по фактически резолвимой версии.
+  результат (`grep CamouflageSecret`, `grep 'transport = &camouflageSecretRoundTripper'` в
+  `oidc.go`), а при расхождении падает с внятным сообщением. Отдельно проверяется, что в
+  дереве нет старой (клиентской) версии патча — иначе запросы уйдут без секрета.
+  Перепривязка к коммиту не нужна — источник берётся из кэша модулей по фактически
+  резолвимой версии.
 - Секрет с символами, требующими percent-кодирования (`+`, `%`), надёжнее передавать через
   `secret=`: голый ключ разбирается как обычный query-ключ, где `+` означает пробел.
 - Камуфляж не заменяет аутентификацию: он лишь скрывает сервис от сканеров, пароль и
   сертификат работают как обычно.
+
+### Инцидент: секрет не доходил до сервера (исправлено в r11)
+
+Симптом с устройства: профиль подключается «в никуда» — в логе ядра одна и та же строка,
+и так до бесконечности:
+
+```
+ERROR endpoint/openconnect[Латвия § 0]: client terminated: (authentication failed | XMLPOST initialization rejected with HTTP 401)
+ERROR session setup failed; retrying in 5s: send AnyConnect authentication request: Post "https://servl.mooo.com:443": dial tcp 217.60.4.41:443: i/o timeout
+```
+
+Два факта из этого лога решают дело. Первый: конфиг, который ядро получило на вход,
+секрет содержит — `{"endpoints":[{"type":"openconnect",…,"camouflage_secret":"mysecretZOV",…}]}`,
+то есть конвертер и опции sing-box работают. Второй: в тексте ошибки Go печатает URL
+запроса **после** всех обёрток, и там нет ни `?mysecretZOV`, ни какого-либо query
+(все 11 попыток — `Post "https://servl.mooo.com:443"`). Значит секрет не дописывался
+в запрос вообще: `CamouflageSecret` доходил до `ClientOptions`, но обёртка, которая
+его применяет, в путь запроса не попадала.
+
+Причина — в моём первом варианте патча библиотеки. Он оборачивал `Transport` у клиента,
+который возвращает `newHTTPClient`:
+
+```go
+return &http.Client{ Transport: client.wrapHTTPTransport(transport), … }
+```
+
+Но этот клиент в `sing-openconnect` запросы не отправляет. Аутентификация, включая
+XMLPOST, идёт через собственный клиент фронтенда (`anyconnect_auth.go`,
+`newAnyConnectFrontend`), который строится из **transport-а**, а не из клиента:
+
+```go
+authenticationClient := &http.Client{
+    Transport: client.wrapHTTPTransport(client.httpTransport),
+    Jar:       client.httpClient.Jar,
+    …
+}
+response, err := a.frontend.authenticationClient.Do(request)   // doAuthenticationRequest
+```
+
+Свои клиенты есть и у host scan (`runHostScan`), и у «пришпиленных» запросов
+(`newPinnedHTTPClient`) — все они проходят через `client.wrapHTTPTransport(...)`.
+Отсюда правильная точка правки: не клиент, а `wrapHTTPTransport` в `oidc.go`
+(цитата — в разделе «Камуфляж ocserv»). Одна правка покрывает все пути, и патч стал
+короче: `http_client.go` больше не трогается вообще.
+
+Почему это не поймали раньше: шаг вендоринга проверял, что патч наложился
+(`grep camouflageSecretRoundTripper`), а он накладывался — на неверный файл. Компиляция
+тоже проходила: код был валидный, просто не в том месте цепочки. Поведенческой проверки
+у нас нет и быть не может без сервера с камуфляжем, поэтому теперь в шаге вендоринга
+проверяется именно то, что нужно: `transport = &camouflageSecretRoundTripper` внутри
+`oidc.go`, и отдельно — что старой (клиентской) версии патча в дереве нет.
+
+Что это значит для уже установленного APK: он с камуфляжем работать не может в принципе,
+переустановка того же файла не поможет — нужен билд начиная с r11.
 
 ## 6. Что проверить на месте невозможно
 
@@ -377,7 +472,9 @@ if serverURL.RawQuery != "" || serverURL.Fragment != "" {
   `option/endpoint.go`
 - `SagerNet/sing-openconnect` @ `29757281a247` (коммит, который резолвит
   `hiddify-sing-box/go.mod`, `v0.1.1-0.20260929151226-29757281a247`): `http_client.go`
-  (`parseServerURL`, `newHTTPClient`), `options.go` (`ClientOptions`), `go.mod`; плюс
+  (`parseServerURL`, `newHTTPClient`), `oidc.go` (`wrapHTTPTransport`), `options.go`
+  (`ClientOptions`), `anyconnect_auth.go` (`newAnyConnectFrontend`,
+  `doAuthenticationRequest`), `pinned_http.go`, `anyconnect_csd.go`, `go.mod`; плюс
   ветка `main` — проверено, что запрет query там тот же
 - `hiddify/ray2sing` @ `79ec5633`: `ray2sing/{openvpn.go,common.go,spliter.go,test.go,url_schema.go,convert.go}`
   и полный список файлов пакета

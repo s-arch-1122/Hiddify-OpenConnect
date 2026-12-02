@@ -101,8 +101,10 @@ fi
 # Поэтому берётся ровно то дерево библиотеки, которое компилирует сама сборка — из кэша модулей
 # Go: закреплённый форком коммит 29757281a247 в репозитории есть, но недостижим из ветвей, и
 # checkout по SHA падает с "pathspec did not match". В дерево добавляется CamouflageSecret:
-# секрет подмешивается в query каждого HTTP-запроса на уровне RoundTripper.
-if [ ! -f "$VENDOR/go.mod" ] || ! grep -qs 'camouflageSecretRoundTripper' "$VENDOR/http_client.go"; then
+# секрет подмешивается в query каждого HTTP-запроса на уровне RoundTripper внутри
+# wrapHTTPTransport — через эту функцию проходят все клиенты библиотеки (аутентификация,
+# host scan, pinned), тогда как сам c.httpClient запросы не отправляет.
+if [ ! -f "$VENDOR/go.mod" ] || ! grep -qs 'transport = &camouflageSecretRoundTripper' "$VENDOR/oidc.go"; then
   SOURCE="$( cd "$APP/hiddify-core" && go list -m -f '{{.Dir}}' github.com/sagernet/sing-openconnect 2>/dev/null || true )"
   if [ -z "$SOURCE" ] || [ ! -f "$SOURCE/go.mod" ]; then
     ( cd "$APP/hiddify-core" && go mod download github.com/sagernet/sing-openconnect >/dev/null 2>&1 || true )
@@ -120,8 +122,12 @@ if [ ! -f "$VENDOR/go.mod" ] || ! grep -qs 'camouflageSecretRoundTripper' "$VEND
   ( cd "$STAGE" && git apply --ignore-whitespace --check "$P/sing-openconnect-camouflage.patch" ) \
     || die "патч sing-openconnect-camouflage не подходит к дереву из кэша"
   ( cd "$STAGE" && git apply --ignore-whitespace "$P/sing-openconnect-camouflage.patch" )
-  grep -qs 'camouflageSecretRoundTripper' "$STAGE/http_client.go" \
+  # секрет должен подмешиваться в wrapHTTPTransport: XMLPOST уходит через собственный клиент
+  # фронтенда (frontend.authenticationClient), а не через тот, что возвращает newHTTPClient
+  grep -qs 'transport = &camouflageSecretRoundTripper' "$STAGE/oidc.go" \
     || die "вендоренный sing-openconnect не пропатчен"
+  grep -qs 'camouflageSecretRoundTripper' "$STAGE/http_client.go" \
+    && die "в вендоренном дереве старая (клиентская) версия патча — запросы уйдут без секрета"
   mkdir -p "$SING_BOX/replace"
   rm -rf "$VENDOR"
   cp -r "$STAGE" "$VENDOR"

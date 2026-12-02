@@ -94,8 +94,10 @@ and reusable workflows** → **Save**.
 2. Справа **Run workflow** (кнопка появляется, когда workflow есть в ветке по
    умолчанию).
 3. **Use workflow from:** `main`.
-4. **Tag of hiddify/hiddify-app to build:** `v5.9.15` (уже подставлено; можно
-   вписать другой тег, например `v5.9.14`).
+4. **Version of hiddify/hiddify-app to build:** `v5.9.15` (уже подставлено). Это тег
+   **оригинального** репозитория `hiddify/hiddify-app`, а не имя вашей ветки: своя ветка
+   вроде `v5.9.15_OpenConnect` не подходит — ваши патчи и так берутся из вашего
+   репозитория, а сюда передаётся только версия приложения, которую надо собрать.
 5. **Run workflow**, обновите страницу — появится запуск со статусом «Queued».
 
 Через CLI, если стоит `gh`:
@@ -113,6 +115,7 @@ gh run watch
 
 | Шаг | Что должно быть в логе |
 |---|---|
+| The requested ref exists upstream | `ok: v5.9.15 exists in hiddify/hiddify-app` — проверка, что переданный `ref` действительно тег upstream |
 | Checkout the patches / Checkout Hiddify | клонирование вашего репозитория и `hiddify/hiddify-app` по тегу, с сабмодулями |
 | The resolved commit | `app_sha=` — короткий хеш коммита, попадёт в имя артефакта |
 | Apply the patches | пусто (git apply при успехе молчит) — это нормально |
@@ -147,6 +150,7 @@ gh run watch
 | Сообщение | Что значит | Что делать |
 |---|---|---|
 | `Could not read from remote repository` + `clone of 'ssh://git@github.com/hiddify/hiddify-core' … failed` | в `.gitmodules` сабмодули заданы по SSH, а ключей GitHub у раннера нет | в текущей версии workflow починено (шаг `Fetch the submodules over anonymous HTTPS`): обновите `.github/workflows/build-apk.yml` в своём репозитории и запустите **новый** Run workflow — `Re-run failed jobs` использует старый коммит файла |
+| `Syncing repository: hiddify/hiddify-app` → `git fetch … +refs/tags/<ваша_ветка>*` → `The process '/usr/bin/git' failed with exit code 1` (три попытки) | в поле `ref` указано имя ветки **вашего** репозитория, а нужен тег `hiddify/hiddify-app` — экшен честно ищет такую ветку upstream и не находит | запустить с `ref=v5.9.15`; в актуальной версии для этого есть шаг `The requested ref exists upstream`, который говорит прямо и показывает список тегов upstream |
 | `error: patch failed: ...` / `does not apply` | тег не тот, на который рассчитаны патчи | запустить с `ref=v5.9.15`; для другого тега патчи надо пересобрать |
 | `has no TypeOpenConnect in constant/proxy.go` | в этом теге у форка sing-box нет openconnect | тег слишком старый, нужен v5.9.15 (или новее, где endpoint есть) |
 | `has no OpenConnectEndpointOptions in option/openconnect.go` | то же, но по опциям | то же |
@@ -158,7 +162,8 @@ gh run watch
 | `error: pathspec '29757281a247' did not match any file(s) known to git` | исполняется старая копия workflow (r7 и раньше): она брала библиотеку через `git clone` + `git checkout` по SHA, а этот коммит недостижим из ветвей репозитория | в актуальной версии источник — кэш модулей Go; обновите файл и запустите **новый** Run workflow |
 | `cannot resolve sing-openconnect in the Go module cache` | Go не смог скачать модуль (сеть/прокси раннера) либо `replace` уже подменяет его раньше времени | перезапустить; если повторяется — пришлите лог шага, посмотрю `go list -m all` |
 | `patch does not apply` / `the sing-openconnect camouflage patch did not apply` на `sing-openconnect-camouflage.patch` | форк стал резолвить другую версию библиотеки, и патч разошёлся с новым кодом | пришлите лог, пересоберу патч под новую версию |
-| `has no CamouflageSecret` / `camouflageSecretRoundTripper` не найден | патч лёг не туда: форк sing-box или вендоренная библиотека не той версии | пришлите лог шага вендоринга |
+| `has no CamouflageSecret` / `transport = &camouflageSecretRoundTripper` не найден в `oidc.go` | патч лёг не туда: форк sing-box или вендоренная библиотека не той версии | пришлите лог шага вендоринга |
+| `the old patch variant (client-level) is in effect` | исполняется старая копия workflow (r10 и раньше): обёртка ставилась на клиент `newHTTPClient`, через который XMLPOST не идёт | обновите файл и запустите **новый** Run workflow; в логе первого шага должно быть `workflow revision r11` |
 | `missing go.sum entry for module …` при сборке ядра | граф зависимостей изменился сильнее, чем ожидалось (новая версия зависимости из вендоренной библиотеки) | пришлите лог — добавлю версии в `go.sum` отдельным шагом |
 
 Пока `Verify` красный, `Build` **не начнётся** — это и есть смысл быстрого job-а.
