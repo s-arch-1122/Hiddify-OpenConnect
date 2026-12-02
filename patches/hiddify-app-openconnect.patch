@@ -1,0 +1,40 @@
+diff --git a/lib/features/profile/data/profile_parser.dart b/lib/features/profile/data/profile_parser.dart
+index ae0ac4e..25b45a8 100644
+--- a/lib/features/profile/data/profile_parser.dart
++++ b/lib/features/profile/data/profile_parser.dart
+@@ -554,6 +554,7 @@ class ProfileParser with InfraLogger {
+         'mieru' => fragment ?? ProxyType.mieru.label,
+         'warp' => fragment ?? ProxyType.warp.label,
+         'ovpn' => fragment ?? 'OpenVPN',
++        'openconnect' => fragment ?? ProxyType.openconnect.label,
+         // any other link (psiphon://, anytls://, naive+https://, ...): its name, else its scheme
+         final scheme when scheme.isNotEmpty && line.trimLeft().startsWith('$scheme://') =>
+           fragment ?? _schemeLabel(scheme),
+diff --git a/lib/singbox/model/singbox_proxy_type.dart b/lib/singbox/model/singbox_proxy_type.dart
+index c9be919..309a530 100644
+--- a/lib/singbox/model/singbox_proxy_type.dart
++++ b/lib/singbox/model/singbox_proxy_type.dart
+@@ -19,6 +19,7 @@ enum ProxyType {
+   tuic("TUIC"),
+   hysteria2("Hysteria2"),
+   mieru("Mieru"),
++  openconnect("OpenConnect"),
+ 
+   selector("Selector"),
+   urltest("URLTest"),
+diff --git a/test/features/profile/data/profile_parser_test.dart b/test/features/profile/data/profile_parser_test.dart
+index e33e129..8cf1502 100644
+--- a/test/features/profile/data/profile_parser_test.dart
++++ b/test/features/profile/data/profile_parser_test.dart
+@@ -793,6 +793,11 @@ void main() {
+       expect(ProfileParser.protocol('ovpn://Y2xpZW50#Office'), 'Office');
+     });
+ 
++    test('an OpenConnect link', () {
++      expect(ProfileParser.protocol('openconnect://user:pass@vpn.example.com'), 'OpenConnect');
++      expect(ProfileParser.protocol('openconnect://vpn.example.com?flavor=gp#Office'), 'Office');
++    });
++
+     test('other link schemes prefer the link name', () {
+       expect(ProfileParser.protocol('psiphon://#Iran%20Psiphon'), 'Iran Psiphon');
+     });
