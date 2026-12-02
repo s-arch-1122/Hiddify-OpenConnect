@@ -1,0 +1,295 @@
+diff --git a/ray2sing/convert.go b/ray2sing/convert.go
+index 4d0e891..53508af 100644
+--- a/ray2sing/convert.go
++++ b/ray2sing/convert.go
+@@ -60,12 +60,13 @@ var configTypes = map[string]ParserFunc{
+ 	"tor://":         TorSingbox,
+ }
+ var endpointParsers = map[string]EndpointParserFunc{
+-	"wg://":        AWGSingbox,
+-	"wireguard://": AWGSingbox,
+-	"warp://":      WarpSingbox,
+-	"awg://":       AWGSingbox,
+-	"[Interface]":  AWGSingboxTxt,
+-	"ovpn://":      OpenVPNSingbox,
++	"wg://":          AWGSingbox,
++	"wireguard://":   AWGSingbox,
++	"warp://":        WarpSingbox,
++	"awg://":         AWGSingbox,
++	"[Interface]":    AWGSingboxTxt,
++	"ovpn://":        OpenVPNSingbox,
++	"openconnect://": OpenConnectSingbox,
+ }
+ var xrayConfigTypes = map[string]ParserFunc{
+ 	"vmess://":  VmessXray,
+diff --git a/ray2sing/h_openconnect_test.go b/ray2sing/h_openconnect_test.go
+new file mode 100644
+--- /dev/null
++++ b/ray2sing/h_openconnect_test.go
+@@ -0,0 +1,98 @@
++package ray2sing
++
++import (
++	"context"
++	"testing"
++
++	C "github.com/sagernet/sing-box/constant"
++	T "github.com/sagernet/sing-box/option"
++	"github.com/stretchr/testify/require"
++)
++
++func hOpenConnect(t *testing.T, endpoint *T.Endpoint) *T.OpenConnectEndpointOptions {
++	t.Helper()
++	require.Equal(t, C.TypeOpenConnect, endpoint.Type)
++	opts, ok := endpoint.Options.(*T.OpenConnectEndpointOptions)
++	require.True(t, ok)
++	return opts
++}
++
++func TestOpenConnectLink(t *testing.T) {
++	link := "openconnect://alice:p%40ss%3Aword@vpn.example.com:8443/corp" +
++		"?flavor=GP&group=staff&sni=gw.example.com&insecure=1&fingerprint=pin-sha256:AAA,pin-sha256:BBB" +
++		"&no_udp=1&pfs=true&mtu=1300&user_agent=AnyConnect&os=android#Office%20VPN"
++
++	endpoint, err := OpenConnectSingbox(link)
++	require.NoError(t, err)
++	require.Equal(t, "Office VPN", endpoint.Tag)
++	opts := hOpenConnect(t, endpoint)
++
++	require.Equal(t, "https://vpn.example.com:8443/corp", opts.Server, "no credentials, options or name in the server")
++	require.Equal(t, "alice", opts.Username)
++	require.Equal(t, "p@ss:word", opts.Password, "percent-decoded")
++	require.Equal(t, "gp", opts.Flavor)
++	require.Equal(t, "staff", opts.AuthGroup)
++	require.Equal(t, "gw.example.com", opts.TLS.ServerName)
++	require.True(t, opts.TLS.Insecure)
++	require.Equal(t, []string{"pin-sha256:AAA", "pin-sha256:BBB"}, []string(opts.TLS.PeerFingerprint))
++	require.True(t, opts.NoUDP)
++	require.True(t, opts.PFS)
++	require.EqualValues(t, 1300, opts.MTU)
++	require.Equal(t, "AnyConnect", opts.UserAgent)
++	require.Equal(t, "android", opts.ReportedOS)
++}
++
++func TestOpenConnectLinkMinimal(t *testing.T) {
++	endpoint, err := OpenConnectSingbox("openconnect://vpn.example.com")
++	require.NoError(t, err)
++	require.Equal(t, "vpn.example.com", endpoint.Tag, "named after its server")
++	opts := hOpenConnect(t, endpoint)
++	require.Equal(t, "https://vpn.example.com", opts.Server)
++	require.Empty(t, opts.Flavor, "the endpoint's own default, anyconnect")
++	require.Empty(t, opts.Username)
++	require.False(t, opts.TLS.Insecure)
++}
++
++func TestOpenConnectLinkErrors(t *testing.T) {
++	_, err := OpenConnectSingbox("openconnect://?flavor=gp")
++	require.Error(t, err, "no server")
++	_, err = OpenConnectSingbox("openconnect://vpn.example.com?flavor=wireguard")
++	require.Error(t, err, "unknown flavor")
++	_, err = OpenConnectSingbox("openconnect://vpn.example.com?mtu=big")
++	require.Error(t, err, "bad mtu")
++}
++
++func TestOpenConnectInConfig(t *testing.T) {
++	input := "openconnect://bob:secret@vpn.example.com#Work\nvless://id@example.org:443?security=tls#other"
++	options, err := Ray2SingboxOptions(context.Background(), input, false)
++	require.NoError(t, err)
++	require.Len(t, options.Endpoints, 1, "the link beside other links")
++	require.Len(t, options.Outbounds, 1)
++	require.Equal(t, "bob", hOpenConnect(t, &options.Endpoints[0]).Username)
++
++	out, err := Ray2Singbox(context.Background(), input, false)
++	require.NoError(t, err)
++	require.Contains(t, string(out), `"type":"openconnect"`)
++}
++
++func TestOpenConnectCamouflageSecret(t *testing.T) {
++	endpoint, err := OpenConnectSingbox("openconnect://servadm:p%40ss@servoc.mooo.com:443?flavor=anyconnect&secret=mysecretZOV#ocserv")
++	require.NoError(t, err)
++	opts := hOpenConnect(t, endpoint)
++	require.Equal(t, "mysecretZOV", opts.CamouflageSecret)
++	require.Equal(t, "https://servoc.mooo.com:443", opts.Server, "the secret is not part of the server URL")
++	require.Equal(t, "anyconnect", opts.Flavor)
++
++	// the ocserv URL form: a bare key in the query is the secret
++	endpoint, err = OpenConnectSingbox("openconnect://servoc.mooo.com/?mysecretZOV")
++	require.NoError(t, err)
++	require.Equal(t, "mysecretZOV", hOpenConnect(t, endpoint).CamouflageSecret)
++
++	// a known bare flag is not the secret
++	endpoint, err = OpenConnectSingbox("openconnect://servoc.mooo.com?no_udp&pfs")
++	require.NoError(t, err)
++	opts = hOpenConnect(t, endpoint)
++	require.Empty(t, opts.CamouflageSecret)
++	require.True(t, opts.NoUDP)
++	require.True(t, opts.PFS)
++}
+diff --git a/ray2sing/openconnect.go b/ray2sing/openconnect.go
+new file mode 100644
+--- /dev/null
++++ b/ray2sing/openconnect.go
+@@ -0,0 +1,163 @@
++package ray2sing
++
++import (
++	"fmt"
++	"net/url"
++	"strconv"
++	"strings"
++
++	C "github.com/sagernet/sing-box/constant"
++	T "github.com/sagernet/sing-box/option"
++)
++
++// OpenConnect profiles: an openconnect:// link, which becomes an openconnect endpoint.
++//
++//	openconnect://<user>:<password>@<host>[:<port>][/<path>]?<options>#<name>
++//
++// The user and the password are percent-encoded, and may be left out when the server needs
++// none, or the link carries a cookie. The options, all optional:
++//
++//	flavor       anyconnect (the default), gp, fortinet, f5, pulse or nc; protocol is the same
++//	group        the authentication group, realm, domain or gateway to preselect
++//	cookie       an authentication session, to connect without asking for credentials
++//	sni          the server name to check the certificate against, and to send
++//	insecure     1 to accept any certificate
++//	fingerprint  the pinned certificate fingerprints, separated by commas
++//	no_udp       1 to keep to TLS, with no DTLS
++//	pfs          1 to require perfect forward secrecy
++//	mtu          the tunnel's MTU
++//	user_agent   the User-Agent to send
++//	os           the operating system to report: linux, linux-64, win, mac-intel, android, apple-ios
++//	hostname     the local host name to report
++//	ipv6_off     1 to leave IPv6 out of the tunnel
++//	secret       the ocserv camouflage secret, aliases camouflage and camouflage_secret; a bare
++//	             key in the query, as in the ocserv URL https://host/?secret, is taken as one
++//
++// The certificates the server is checked against are the system's, as a link has no files beside it.
++
++var openConnectFlavors = map[string]bool{
++	"anyconnect": true,
++	"gp":         true,
++	"fortinet":   true,
++	"f5":         true,
++	"pulse":      true,
++	"nc":         true,
++}
++
++// openConnectOptionNames lists every key the link understands, so that a bare key in the query
++// is read as the camouflage secret rather than as a mistyped option.
++var openConnectOptionNames = map[string]bool{
++	"username": true, "user": true,
++	"password": true, "pass": true,
++	"flavor": true, "protocol": true,
++	"group": true, "authgroup": true, "auth_group": true,
++	"cookie": true,
++	"user_agent": true, "os": true, "hostname": true,
++	"sni": true, "server_name": true, "peer": true,
++	"insecure": true, "allowInsecure": true,
++	"fingerprint": true, "pin": true,
++	"no_udp": true, "noudp": true,
++	"pfs": true,
++	"ipv6_off": true, "no_ipv6": true,
++	"mtu": true,
++	"secret": true, "camouflage": true, "camouflage_secret": true,
++}
++
++// OpenConnectSingbox reads an openconnect:// link.
++func OpenConnectSingbox(link string) (*T.Endpoint, error) {
++	u, err := url.Parse(strings.TrimSpace(link))
++	if err != nil {
++		return nil, fmt.Errorf("openconnect link: %w", err)
++	}
++	if u.Scheme != "openconnect" {
++		return nil, fmt.Errorf("openconnect link: not an openconnect:// link")
++	}
++	if u.Hostname() == "" {
++		return nil, fmt.Errorf("openconnect link: no server")
++	}
++	query := u.Query()
++
++	opts := &T.OpenConnectEndpointOptions{}
++
++	// the server is an HTTPS URL, without the credentials, the options and the name
++	server := "https://" + u.Host
++	if path := strings.TrimRight(u.EscapedPath(), "/"); path != "" {
++		server += path
++	}
++	opts.Server = server
++
++	if u.User != nil {
++		opts.Username = u.User.Username()
++		opts.Password, _ = u.User.Password()
++	}
++	if v := firstNonEmpty(query.Get("username"), query.Get("user")); opts.Username == "" {
++		opts.Username = v
++	}
++	if v := firstNonEmpty(query.Get("password"), query.Get("pass")); opts.Password == "" {
++		opts.Password = v
++	}
++
++	flavor := strings.ToLower(firstNonEmpty(query.Get("flavor"), query.Get("protocol")))
++	if flavor != "" {
++		if !openConnectFlavors[flavor] {
++			return nil, fmt.Errorf("openconnect link: unknown flavor %q, want one of anyconnect, gp, fortinet, f5, pulse, nc", flavor)
++		}
++		opts.Flavor = flavor
++	}
++	opts.AuthGroup = firstNonEmpty(query.Get("group"), query.Get("authgroup"), query.Get("auth_group"))
++	opts.Cookie = query.Get("cookie")
++	opts.UserAgent = query.Get("user_agent")
++	opts.ReportedOS = query.Get("os")
++	opts.LocalHostname = query.Get("hostname")
++
++	opts.TLS.ServerName = firstNonEmpty(query.Get("sni"), query.Get("server_name"), query.Get("peer"))
++	opts.TLS.Insecure = openConnectBool(query, "insecure", "allowInsecure")
++	for _, fingerprint := range strings.Split(firstNonEmpty(query.Get("fingerprint"), query.Get("pin")), ",") {
++		if fingerprint = strings.TrimSpace(fingerprint); fingerprint != "" {
++			opts.TLS.PeerFingerprint = append(opts.TLS.PeerFingerprint, fingerprint)
++		}
++	}
++
++	opts.NoUDP = openConnectBool(query, "no_udp", "noudp")
++	opts.PFS = openConnectBool(query, "pfs")
++	opts.IPv6Disabled = openConnectBool(query, "ipv6_off", "no_ipv6")
++	if mtu := query.Get("mtu"); mtu != "" {
++		value, err := strconv.ParseUint(mtu, 10, 32)
++		if err != nil {
++			return nil, fmt.Errorf("openconnect link: bad mtu %q", mtu)
++		}
++		opts.MTU = uint32(value)
++	}
++
++	// a server with "camouflage = true" in ocserv.conf accepts the client only at
++	// https://host/?secret, and the endpoint appends the secret to every request it sends
++	opts.CamouflageSecret = firstNonEmpty(query.Get("secret"), query.Get("camouflage"), query.Get("camouflage_secret"))
++	if opts.CamouflageSecret == "" {
++		for _, part := range strings.Split(u.RawQuery, "&") {
++			if part == "" || strings.ContainsRune(part, '=') {
++				continue
++			}
++			if key, err := url.QueryUnescape(part); err == nil && !openConnectOptionNames[key] {
++				opts.CamouflageSecret = key
++				break
++			}
++		}
++	}
++
++	name := u.Fragment
++	if name == "" {
++		name = u.Hostname()
++	}
++	return &T.Endpoint{Type: C.TypeOpenConnect, Tag: name, Options: opts}, nil
++}
++
++// openConnectBool reads a switch of the link: 1, true, yes or on.
++func openConnectBool(query url.Values, keys ...string) bool {
++	for _, key := range keys {
++		switch strings.ToLower(query.Get(key)) {
++		case "1", "true", "yes", "on":
++			return true
++		}
++	}
++	return false
++}

@@ -1,0 +1,58 @@
+diff --git a/options.go b/options.go
+--- a/options.go
++++ b/options.go
+@@ -84,7 +84,10 @@
+ type ClientOptions struct {
+ 	Context                        context.Context
+ 	Server                         string
++	// CamouflageSecret is the ocserv camouflage secret: a server with "camouflage = true"
++	// rejects every request that does not carry the secret in its query string.
++	CamouflageSecret               string
+ 	Flavor                         string
+ 	Username                       string
+ 	Password                       string
+ 	AuthGroup                      string
+diff --git a/http_client.go b/http_client.go
+--- a/http_client.go
++++ b/http_client.go
+@@ -53,11 +53,16 @@
+-	return &http.Client{
++	httpClient := &http.Client{
+ 		Transport: client.wrapHTTPTransport(transport),
+ 		Jar:       jar,
+ 		CheckRedirect: func(request *http.Request, previousRequests []*http.Request) error {
+ 			if len(previousRequests) >= 10 {
+ 				return E.New("HTTP redirect limit exceeded")
+ 			}
+ 			return validateHTTPSRequestURL(request.URL)
+ 		},
+-	}, transport, nil
++	}
++	if client.options.CamouflageSecret != "" {
++		// a server with "camouflage = true" rejects every request without the secret
++		httpClient.Transport = &camouflageSecretRoundTripper{base: httpClient.Transport, secret: client.options.CamouflageSecret}
++	}
++	return httpClient, transport, nil
+ }
+@@ -69,5 +69,21 @@
+ 	if requestURL.User != nil {
+ 		return E.New("request URL must not contain user information")
+ 	}
+ 	return nil
+ }
++
++// camouflageSecretRoundTripper appends the ocserv camouflage secret to the query of
++// every outgoing request.
++type camouflageSecretRoundTripper struct {
++	base   http.RoundTripper
++	secret string
++}
++
++func (c *camouflageSecretRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
++	if request.URL.RawQuery == "" {
++		request.URL.RawQuery = c.secret
++	} else {
++		request.URL.RawQuery = request.URL.RawQuery + "&" + c.secret
++	}
++	return c.base.RoundTrip(request)
++}

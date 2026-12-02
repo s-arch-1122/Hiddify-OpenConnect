@@ -1,0 +1,24 @@
+diff --git a/option/openconnect.go b/option/openconnect.go
+--- a/option/openconnect.go
++++ b/option/openconnect.go
+@@ -11,5 +11,8 @@
+ 	UDPFiltering                   UDPNATBehavior                       `json:"udp_filtering,omitempty"`
+ 	UDPNATMax                      uint32                               `json:"udp_nat_max,omitempty"`
+ 	Server                         string                               `json:"server"`
++	// CamouflageSecret is the ocserv camouflage secret: the server accepts the client only at
++	// URLs that carry the secret, and the endpoint appends it to every outgoing request.
++	CamouflageSecret               string                               `json:"camouflage_secret,omitempty"`
+ 	Flavor                         string                               `json:"flavor,omitempty" enum:"anyconnect,gp,fortinet,f5,pulse,nc"`
+ 	Username                       string                               `json:"username,omitempty"`
+diff --git a/protocol/openconnect/client.go b/protocol/openconnect/client.go
+--- a/protocol/openconnect/client.go
++++ b/protocol/openconnect/client.go
+@@ -290,7 +290,8 @@
+ 	return openconnect.ClientOptions{
+ 		Context:                        e.loopContext,
+ 		Server:                         options.Server,
++		CamouflageSecret:               options.CamouflageSecret,
+ 		Flavor:                         options.Flavor,
+ 		Username:                       options.Username,
+ 		Password:                       options.Password,
+ 		AuthGroup:                      options.AuthGroup,
