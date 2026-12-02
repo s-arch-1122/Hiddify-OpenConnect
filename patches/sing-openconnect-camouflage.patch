@@ -12,37 +12,25 @@ diff --git a/options.go b/options.go
  	Username                       string
  	Password                       string
  	AuthGroup                      string
-diff --git a/http_client.go b/http_client.go
---- a/http_client.go
-+++ b/http_client.go
-@@ -53,11 +53,16 @@
--	return &http.Client{
-+	httpClient := &http.Client{
- 		Transport: client.wrapHTTPTransport(transport),
- 		Jar:       jar,
- 		CheckRedirect: func(request *http.Request, previousRequests []*http.Request) error {
- 			if len(previousRequests) >= 10 {
- 				return E.New("HTTP redirect limit exceeded")
- 			}
- 			return validateHTTPSRequestURL(request.URL)
- 		},
--	}, transport, nil
+diff --git a/oidc.go b/oidc.go
+--- a/oidc.go
++++ b/oidc.go
+@@ -123,6 +123,28 @@
+ func (c *Client) wrapHTTPTransport(transport http.RoundTripper) http.RoundTripper {
++	if c.options.CamouflageSecret != "" {
++		// a server with "camouflage = true" rejects a request whose query lacks the secret;
++		// this is the one place where every client the library builds passes through
++		transport = &camouflageSecretRoundTripper{base: transport, secret: c.options.CamouflageSecret}
 +	}
-+	if client.options.CamouflageSecret != "" {
-+		// a server with "camouflage = true" rejects every request without the secret
-+		httpClient.Transport = &camouflageSecretRoundTripper{base: httpClient.Transport, secret: client.options.CamouflageSecret}
-+	}
-+	return httpClient, transport, nil
- }
-@@ -69,5 +69,21 @@
- 	if requestURL.User != nil {
- 		return E.New("request URL must not contain user information")
+ 	if c.options.Token == nil || c.options.Token.Mode != TokenModeOIDC {
+ 		return transport
  	}
- 	return nil
+ 	return &oidcBearerRoundTripper{base: transport, token: c.options.Token.Secret}
  }
 +
-+// camouflageSecretRoundTripper appends the ocserv camouflage secret to the query of
-+// every outgoing request.
++// camouflageSecretRoundTripper appends the ocserv camouflage secret to the query of every
++// outgoing request. The library builds several independent http.Clients (authentication, host
++// scan, pinned), so the secret is added at the transport level, where all of them pass.
 +type camouflageSecretRoundTripper struct {
 +	base   http.RoundTripper
 +	secret string
