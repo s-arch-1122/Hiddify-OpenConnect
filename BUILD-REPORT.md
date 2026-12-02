@@ -1,0 +1,360 @@
+# Сборка APK Hiddify v5.9.15 + OpenConnect: статус и что осталось
+
+## 1. Короткий ответ
+
+**Текущее состояние:** сборка по варианту A уже проходила (job `Verify the patches`
+зелёный, APK собран). Сейчас добавлена поддержка **камуфляжа ocserv** — третий патч
+(см. раздел 5, «Камуфляж ocserv»), поэтому нужен один новый прогон workflow.
+
+**APK здесь не собран, и собрать его в этой среде по-прежнему нельзя.** Сети нет,
+инструментов сборки нет. Вариант «дать среде доступ к github.com / pub.dev /
+dl.google.com» **не сработал** — замер сейчас:
+
+| Проверка | Результат |
+|---|---|
+| `curl` → `raw.githubusercontent.com` (8 с) | таймаут, код 124 |
+| `curl` → `pub.dev` (8 с) | таймаут, код 124 |
+| `curl` → `dl.google.com` (8 с) | таймаут, код 124 |
+| DNS | работает (`github.com` → 140.82.121.3) |
+| `java`, `javac`, `gradle` | отсутствуют |
+| `go`, `flutter`, `dart` | отсутствуют |
+| `sdkmanager`, `adb`, `aapt2`, `apksigner` | отсутствуют, кэшей SDK/NDK на диске нет |
+| `docker`, `podman` | отсутствуют |
+| `node`, `python3`, `git` | есть |
+
+Открыть сеть изнутри я не могу — это настройка инфраструктуры, а не то, что
+меняется из сессии. Пока её не включат (или пока сборка не пойдёт по варианту A
+или B из раздела 7), APK не появится.
+
+**Что сделано вместо этого:** рецепт доведён до состояния «сборка либо проходит,
+либо падает быстро и с понятной причиной», а все места, где патчи могли разойтись
+с тегом, **проверены по исходникам upstream** — не на глаз, а сверкой хешей
+git-объектов и чтением конкретных файлов. Результат в разделе 3–4: ни одного
+блокирующего расхождения не осталось.
+
+## 2. Что во вложении
+
+Не приложение, а рецепт сборки: `README.md`, `BUILD-REPORT.md`, `GITHUB-ACTIONS.md`,
+`SETUP-LOCAL.md`, `build-local.sh`, workflow `.github/workflows/build-apk.yml` и четыре
+патча в `patches/`.
+
+- `patches/hiddify-app-openconnect.patch` — три файла Dart: член
+  `openconnect("OpenConnect")` в enum `ProxyType` и распознавание схемы
+  `openconnect://` при импорте ссылки (+ 2 теста).
+- `patches/ray2sing-openconnect.patch` — новый `ray2sing/openconnect.go` (разбор
+  `openconnect://` в endpoint sing-box, включая камуфляж ocserv), регистрация парсера в
+  `endpointParsers` и Go-тесты рядом.
+- `patches/hiddify-sing-box-camouflage.patch` — поле `CamouflageSecret`
+  (`camouflage_secret`) в `option.OpenConnectEndpointOptions` и передача его в
+  `openconnect.ClientOptions` (см. раздел 5, «Камуфляж ocserv»).
+- `patches/sing-openconnect-camouflage.patch` — `CamouflageSecret` в `ClientOptions` и
+  `RoundTripper`, который дописывает секрет в query каждого HTTP-запроса.
+
+Регистрация именно в `endpointParsers`, а не в `configTypes` — правильный выбор:
+openconnect в sing-box 1.13 — это endpoint, а не outbound.
+
+## 3. Что проверено по upstream (с доказательствами)
+
+Все значения ниже — **прочитанные из исходников**, а не выведенные рассуждением.
+Пины сабмодулей у тега `v5.9.15`: `hiddify-core` @ `b736fe99`, `hiddify-sing-box`
+@ `a26e58b3`, `ray2sing` @ `79ec5633`.
+
+| Что нужно патчу | Что в исходниках | Вердикт |
+|---|---|---|
+| `C.TypeOpenConnect` | `hiddify-sing-box/constant/proxy.go`: `TypeOpenConnect = "openconnect"`, плюс `case TypeOpenConnect: return "OpenConnect"` в `ProxyDisplayName` | есть |
+| `T.OpenConnectEndpointOptions` | `hiddify-sing-box/option/openconnect.go`: `Server`, `Flavor` (anyconnect/gp/fortinet/f5/pulse/nc), `Username`, `Password`, `AuthGroup`, `Cookie`, `ReportedOS`, `UserAgent`, `LocalHostname`, `NoUDP`, `PFS`, `IPv6Disabled`, `MTU uint32`, `TLS` | все поля, которые трогает патч, есть |
+| `T.Endpoint{Type,Tag,Options}` и `Options.Endpoints` | `option/endpoint.go`; и `ray2sing/test.go`: `comparableOptions{Outbounds []T.Outbound; Endpoints []T.Endpoint}` | есть |
+| `endpointParsers` и разбиение ссылок | `ray2sing/spliter.go` строит регулярку из `configTypes`, `endpointParsers`, `xrayConfigTypes` | карта существует, схема попадёт в разбор |
+| `firstNonEmpty(...string) string` | `ray2sing/openvpn.go`, последняя функция файла: `func firstNonEmpty(values ...string) string` | сигнатура совпадает с 6 вызовами патча |
+| имя `ray2sing/openconnect.go` свободно | полный список файлов пакета на пине (46 файлов, `aether.go`…`xrayvmess.go`) — `openconnect.go` нет | коллизии нет |
+| Go-модуль конвертера отдельный | `hiddify-core/go.mod`: `replace github.com/hiddify/ray2sing => ./ray2sing` и `replace github.com/sagernet/sing-box => ./hiddify-sing-box` | патч правит именно то, что собирается |
+| Версия Go | `hiddify-core/go.mod`: `go 1.27.3` | `setup-go` берёт её из файла |
+| Реализация протокола | в `go.mod` есть `github.com/sagernet/sing-openconnect` (indirect) | endpoint не заглушка |
+| NDK | `android/app/build.gradle`: `ndkVersion "28.2.13676358"` | совпадает с версией, которую ставит workflow |
+| Подпись | там же: без `key.properties` → `signingConfig signingConfigs.debug` | APK будет debug-подписан без секретов |
+| Пакет и ABI | `applicationId "app.hiddify.com"`, `compileSdk 36`, `targetSdk 36`, splits `x86_64`/`armeabi-v7a`/`arm64-v8a` + `universalApk true` | имена APK и предупреждение «удалите официальный Hiddify» верны |
+| Версия Flutter | `pubspec.yaml`: `flutter: ^3.38.5`; дефолт официального CI-экшена — `3.38.5` | совпадает |
+| Процедура сборки | `.github/workflows/build-android.yml` + `.github/actions/setup-flutter/action.yml` тега: `make android-apk-install-deps` → `make android-apk-prepare` → `make android-apk-release`; `Makefile`: `android-apk-prepare: android-prepare`, `android-prepare: common-prepare android-libs`, `common-prepare: get gen translate` | workflow повторяет официальную последовательность |
+
+## 4. Патчи применяются — это доказано, а не предположено
+
+В заголовках `git diff` у каждого файла стоит `index <старый>..<новый>` — это
+blob-хеши. Сверка с реальными объектами тега:
+
+| Файл | `index` в патче | реальный blob | итог |
+|---|---|---|---|
+| `lib/features/profile/data/profile_parser.dart` | `ae0ac4e..25b45a8` | `ae0ac4ece5ed0f6f0710c5086504132af2a53ff9` | совпал |
+| `lib/singbox/model/singbox_proxy_type.dart` | `c9be919..309a530` | `c9be91960d535608986ee564d6bec57734c15971` | совпал |
+| `ray2sing/convert.go` | `4d0e891..53508af` | `4d0e891…` | совпал |
+
+Совпадение blob-хеша означает: контекст патча (и каждая строка «до») буквально
+тот же, что в теге. `git apply` на таком контексте не может «не найти» место.
+Четвёртый файл, `profile_parser_test.dart` (`e33e129`), проверен тем же способом
+ранее.
+
+## 5. Риски: что было и что стало
+
+| Риск из прошлой версии отчёта | Статус |
+|---|---|
+| 1. В завендоренном sing-box нет openconnect | **закрыт**: `constant/proxy.go`, `option/openconnect.go` на месте |
+| 2. `firstNonEmpty` не определена | **закрыт**: есть в `openvpn.go`, сигнатура `...string` |
+| 3. Исчерпывающий `switch` по `ProxyType` в Dart | **снижен до малого**: UI прокси в этой версии работает со строковым `type` (`proxy_type_label.dart` принимает `String`, `proxy_entity.dart` переключается по статусам), в `lib/singbox/model/` только модели. Полного грепа по дереву без сети не сделать, но полная компиляция приложения всё равно произойдёт на шаге `make android-apk-release` — если такой `switch` есть, сборка упадёт через 10–15 минут с именем файла и строкой |
+| 4. Версия Flutter не та | **закрыт**: `^3.38.5` в pubspec, тот же дефолт у официального CI |
+| 5. Расхождение версии NDK | **закрыт**: `ndkVersion "28.2.13676358"` = устанавливаемая |
+| 6. Место на диске runner | **остаётся**, но это ровно та же нагрузка, что у официальной сборки; в логах `df -h` до и после каждого тяжёлого шага |
+| 7. Косметика (`CHANNEL`, перезапись APK) | **устранён**: `CHANNEL: prod` реально используется Makefile (`lib/main_prod.dart`), APK-имена уникальны, рядом `SHA256SUMS` |
+
+Новый, честно названный риск: `go 1.27.3` — если этой версии ещё нет в источнике,
+откуда `setup-go` её качает, job упадёт на первой минуте с внятным сообщением.
+Это дешёвый отказ, не «час и красный крест».
+
+### Инцидент: первый реальный прогон CI (исправлено)
+
+Пользователь загрузил папку в репозиторий и запустил workflow. `Verify the patches`
+упал с пятью аннотациями, среди них:
+
+```
+clone of 'ssh://git@github.com/hiddify/hiddify-core' into submodule path
+'/home/runner/work/hiddify-openconnect/hiddify-openconnect/app/hiddify-core' failed
+Could not read from remote repository.
+```
+
+Причина — не в патчах, а в способе доставки сабмодулей. Напечатанное содержимое
+`.gitmodules` тега `v5.9.15` (коммит `365a2f56`) у hiddify-app:
+
+```
+[submodule "hiddify-core"]
+	url = ssh://git@github.com/hiddify/hiddify-core
+```
+
+и внутри hiddify-core (`b736fe99`):
+
+```
+[submodule "hiddify-sing-box"]  url = https://github.com/hiddify/hiddify-sing-box
+[submodule "ray2sing"]          url = git@github.com:hiddify/ray2sing.git
+```
+
+то есть два разных SSH-формата плюс один обычный HTTPS. `actions/checkout` в v6 по
+умолчанию сам инициализирует сабмодули (`submodules: true`), а ключей GitHub у
+раннера нет — отсюда «Could not read from remote repository». Тот же дефект был в
+`build-local.sh` (`git clone --recurse-submodules`), то есть сборка падала бы и на
+машине пользователя.
+
+Всё поведение проверено на локальном fixture-репозитории с теми же двумя
+SSH-форматами (сеть для теста не нужна, удалённые репозитории — локальные file://):
+
+| Проверка | Результат |
+|---|---|
+| как в CI, без переписывания | `fatal: clone of 'ssh://git@github.com/hiddify/hiddify-core' … failed` — текст совпадает с аннотациями CI |
+| два `-c url.…insteadOf` в одной команде | применяется только одно значение, alias не суммируются |
+| два алиаса через `GIT_CONFIG_COUNT`/`KEY_N`/`VALUE_N` | то же: срабатывает одно значение |
+| один алиас `-c url.https://github.com/.insteadOf=ssh://git@github.com/` | сабмодуль вставлен на нужный коммит |
+| два прохода `submodule update` с разными алиасами | оба сабмодуля на пинах (`rev-parse` совпал с коммитами удалённых репозиториев) |
+| повтор обоих проходов | коды `0 0` — идемпотентно |
+
+Исправление: в workflow (`submodules: false` у checkout + новый шаг
+`Fetch the submodules over anonymous HTTPS` в обоих job-ах) и в `build-local.sh` —
+анонимный HTTPS в два прохода с проверкой, что `go.mod` есть в `hiddify-core`,
+`ray2sing` и `hiddify-sing-box`. `--recurse-submodules` больше не используется
+нигде. Для GitHub Actions важно: после обновления файла нужен **новый** запуск —
+`Re-run failed jobs` берёт старый коммит workflow и повторил бы ту же ошибку.
+
+### Инцидент: проверка конвертера гонялась не в том модуле (исправлено)
+
+Дальше CI-прогоны упирались в шаг с тестами конвертера. Сначала лог показывал
+`main module (github.com/hiddify/hiddify-core) does not contain package
+github.com/hiddify/hiddify-core/ray2sing`: `ray2sing` — отдельный Go-модуль внутри
+hiddify-core (свой `go.mod` + `replace github.com/hiddify/ray2sing => ./ray2sing`),
+а вложенные модули по определению не входят в множество пакетов родительского.
+Переход в каталог модуля (`cd app/hiddify-core/ray2sing`) эту ошибку снял, но
+вскрыл следующую:
+
+```
+# github.com/sagernet/sing-box/protocol/bridge
+../hiddify-sing-box/protocol/bridge/backend_linux.go:326:4: not enough arguments in call to readRetry.Wait
+	have ()
+	want (error)
+# github.com/sagernet/sing-box/transport/wireguard
+../hiddify-sing-box/transport/wireguard/endpoint.go:170:22: egressPoolOptions.EphemeralPorts undefined
+	(type "github.com/sagernet/sing-tun".UDPEgressPoolOptions has no field or method EphemeralPorts)
+```
+
+Это не дефект патчей: ошибки — внутри самого форка `hiddify-sing-box`. Причина в
+контексте сборки. `go build` из каталога модуля `ray2sing` считает граф
+зависимостей по **его** `go.mod`, а там более старые `sing`/`sing-tun`, чем те,
+против которых собран форк. Ядро же (`hiddify-core`) подменяет и
+`github.com/hiddify/ray2sing`, и `github.com/sagernet/sing-box`, и держит те
+версии `sing-*`, которых форк ждёт, — именно в этом графе работает `gomobile`.
+
+Исправление: пакет собирается по import-path из каталога ядра —
+`go build github.com/hiddify/ray2sing/ray2sing` (и `go test` по тому же пути как
+диагностика). Это тот же граф, что и в job `build`, поэтому проверка теперь
+что-то доказывает. Наблюдение общего порядка: `go build ./ray2sing/` из
+`hiddify-core` невозможен (вложенный модуль), а из `ray2sing` — бессмыслен
+(чужой граф зависимостей).
+
+Третий раунд дал ещё один факт: сборка пакета проходит (`ok: the patched converter
+compiles`), а падает линковка **тестового** бинарника:
+
+```
+link: github.com/sagernet/sing-box/experimental/libbox/internal/oomprofile:
+      invalid reference to runtime/pprof.parseProcSelfMaps
+```
+
+`experimental/libbox/internal/oomprofile/linkname.go` (форк `hiddify-sing-box`
+`a26e58b3`, файл под `//go:build darwin || linux || windows` — Android тоже подпадает)
+тянет символы `runtime/pprof` через `//go:linkname`, а Go с 1.23 проверяет такие
+ссылки. Официальная сборка это учитывает: в `hiddify-core/Makefile` (revision
+`b736fe99`) `LDFLAGS=-w -s -checklinkname=0 -buildid= …`, и цель `android` передаёт
+их в `gomobile bind`. Поэтому у сборки APK этой проблемы нет — она была только у
+моего `go test`, к которому я эти флаги не добавил. Теперь тест запускается как
+`go test -ldflags='-checklinkname=0' …` и остаётся не блокирующим шагом.
+
+Отдельно про доставку правок: три одинаковых падения подряд объяснялись не кодом,
+а тем, что запускался **старый коммит** файла. `Re-run all jobs` / `Re-run failed
+jobs` перезапускают тот же коммит workflow, поэтому новый текст шага не
+исполняется. Признак виден прямо в логе: GitHub печатает исполняемый скрипт шага,
+и там оставалось `cd app/hiddify-core`. Для проверки актуальности в файл добавлен
+первый шаг `Workflow revision` — он печатает `workflow revision r5 …`; если в логе
+этой строки нет, исполняется старая копия. Новый файл подхватывает только
+**Run workflow**, а не Re-run.
+
+### Инцидент: `CHANNEL` оказался занят дважды (исправлено)
+
+Job `build` упал сразу на установке Flutter:
+
+```
+Unable to determine Flutter version for channel: prod version: 3.38.5 architecture: x64
+```
+
+Причина — конфликт имён. В Makefile приложения (`365a2f56`) `CHANNEL` — переменная
+сборки:
+
+```
+ifeq ($(CHANNEL),prod)
+	TARGET=lib/main_prod.dart
+	CORE_URL=https://github.com/hiddify/hiddify-core/releases/download/v$(core.version)
+```
+
+а `subosito/flutter-action` трактует `CHANNEL` из окружения как канал Flutter
+(`stable`/`beta`/`master`). Я положил `CHANNEL: prod` в общий `env` workflow, и
+экшен попытался искать Flutter-релиз в канале `prod`. У upstream той же переменной
+нет в окружении шагов установки Flutter: в `.github/actions/setup-flutter/action.yml`
+сначала идёт `uses: subosito/flutter-action@fd55f4c5… # v2.21.0`
+(`flutter-version: 3.38.5`, `channel: stable`, `cache: true`), и только потом
+`make "$PLATFORM-install-deps"` и `make "$PLATFORM-prepare"`.
+
+Исправление в двух местах: `CHANNEL` убран из `env` и передаётся строго в командной
+строке (`make android-apk-prepare CHANNEL=prod`, `make android-apk-release CHANNEL=prod`
+— в `build-local.sh` и в «Без скрипта» тоже), а экшен запинен на тот же коммит, что у
+upstream, вместо плавающего ` @v2` (он тянет 2.4x, где `setup.sh` и читает `$CHANNEL`).
+Побочный выигрыш: без `CHANNEL=prod` собирался бы не тот вариант — точка входа
+`lib/main.dart` и ядро из релиза `draft`.
+
+### Камуфляж ocserv: почему понадобился третий патч
+
+Сервер с `camouflage = true` в `ocserv.conf` принимает клиента только по URL с секретом
+(`https://servoc.mooo.com/?mysecretZOV`), иначе отвечает ошибкой ещё до аутентификации.
+CLI `openconnect` это умеет — адрес передаётся целиком, секрет остаётся в query.
+
+В собранном APK так не получалось: `sing-openconnect` (библиотека, через которую sing-box
+говорит по AnyConnect) в `http_client.go` проверяет адрес сервера и отклоняет его, если в нём
+есть query или fragment:
+
+```go
+if serverURL.RawQuery != "" || serverURL.Fragment != "" {
+    return nil, E.New("server must not contain a query or fragment")
+}
+```
+
+Проверено в двух версиях: `main` и ровно в том коммите, который резолвит форк
+(`29757281a247`, `github.com/sagernet/sing-openconnect v0.1.1-0.20260929151226-29757281a247`,
+подключён без `replace`). То есть `?secret` физически не мог уйти на сервер — дело не в
+сервере и не в формате ссылки.
+
+Решение — три согласованных изменения:
+
+| Что | Файл | Изменение |
+|---|---|---|
+| конвертер ссылки | `patches/ray2sing-openconnect.patch` | `secret=` / `camouflage=` / `camouflage_secret=`, а также голый ключ в query (`?СЕКРЕТ`) — как в URL ocserv |
+| опции и клиент sing-box | `patches/hiddify-sing-box-camouflage.patch` | поле `CamouflageSecret` (`json:"camouflage_secret"`) в `option.OpenConnectEndpointOptions` и передача в `openconnect.ClientOptions`; поле server остаётся без query |
+| библиотека | `patches/sing-openconnect-camouflage.patch` | в `ClientOptions` появляется `CamouflageSecret`, а `newHTTPClient` оборачивает transport в `RoundTripper`, который дописывает секрет в query **каждого** запроса (первый POST, формы, повторная аутентификация) |
+
+Почему RoundTripper, а не query прямо в `Server`: `parseServerURL` проверяет `Server` на
+входе, и разрешать там query — значит пустить секрет в конфиг, логи и экспорт профиля.
+Обёртка transport оставляет `Server` чистым: секрет живёт только в памяти клиента.
+
+Вендоринг: библиотека клонируется на тот же коммит в
+`hiddify-sing-box/replace/sing-openconnect` и подключается через `replace`. Директива
+добавлена в `hiddify-core/go.mod`, а не в go.mod форка: Go применяет `replace` только
+главного модуля, а главный здесь `hiddify-core` (в нём уже подменены `ray2sing` и
+`sing-box`). Версии зависимостей библиотеки при этом не меняются — MVS выбирает те же
+версии, что и до замены, поэтому правка `go.sum` не требуется.
+
+Что стоит знать:
+
+- Если сабмодуль `hiddify-sing-box` обновят до другой ревизии, вендоренный коммит
+  `sing-openconnect` может разойтись с тем, что резолвит форк. Молча это не пройдёт: шаг
+  вендоринга проверяет, что патч лёг (`grep CamouflageSecret`,
+  `grep camouflageSecretRoundTripper`), а в `verify` патчи применяются с `--check`.
+- Секрет с символами, требующими percent-кодирования (`+`, `%`), надёжнее передавать через
+  `secret=`: голый ключ разбирается как обычный query-ключ, где `+` означает пробел.
+- Камуфляж не заменяет аутентификацию: он лишь скрывает сервис от сканеров, пароль и
+  сертификат работают как обычно.
+
+## 6. Что проверить на месте невозможно
+
+- Прогон Dart-анализатора и полную компиляцию приложения (пункт 3 таблицы выше).
+- Что APK ставится и что импорт `openconnect://` доходит до ядра и поднимает туннель.
+- Что `make build-android-libs` в этом теге называется именно так: в workflow и в
+  `build-local.sh` перед ним стоит проверка `make -n build-android-libs`, и при
+  отсутствии цели ядро собирается напрямую (`make -C hiddify-core -f Makefile android`
+  + подмена `android/app/libs/hiddify-core.aar`).
+
+## 7. Как получить APK
+
+| Вариант | Что нужно | Время |
+|---|---|---|
+| **A. GitHub Actions** (рекомендую) | аккаунт GitHub; залить папку в репозиторий, Actions → Run workflow | 40–90 мин, ваше участие — 5 мин |
+| **B. Своя Linux-машина** | JDK 17, Android SDK + NDK 28.2.13676358, Flutter 3.38.5, Go, ~20 ГБ, сеть; `./build-local.sh` | 40–90 мин |
+| **C. Сеть этой среде** | включить исходящий доступ к github.com, pub.dev, dl.google.com, storage.googleapis.com | после включения сборку прогоню сам и отчитаюсь по шагам |
+
+Вариант C сейчас не активен (см. раздел 1). Если доступ включат — скажите, и я
+запущу сборку здесь: `build-local.sh` для этого и написан, он сам клонирует
+`hiddify-app`, применяет патчи и собирает.
+
+## 8. Что лежит в папке
+
+- `.github/workflows/build-apk.yml` — CI: быстрый job `verify` (патчи + вендоринг
+  sing-openconnect + проверка openconnect в sing-box + сборка конвертера по import-path
+  из ядра + `go test` как диагностика) и job `build`
+  (официальная последовательность `install-deps` → `prepare` → ядро из исходников
+  → `android-apk-release`, артефакт с SHA256SUMS).
+- `build-local.sh` — то же самое для своей машины; проверено `bash -n` и веткой
+  «нет инструментов» (останавливается с `не найдено: java go flutter ANDROID_HOME`).
+- `patches/*.patch` — два исходных патча (`hiddify-app`, `ray2sing`; первый не менялся,
+  второй дополнен камуфляжем) и два новых (`hiddify-sing-box-camouflage`,
+  `sing-openconnect-camouflage`).
+- `README.md` — короткая инструкция для варианта A.
+
+Проверка самих файлов: workflow разобран настоящим парсером YAML (js-yaml): 2 job-а,
+12 и 19 шагов. Шагов с `run:` — 20 (18 многострочных, 171 строка команд), каждый прошёл
+`bash -n`; табов и хвостовых пробелов нет, `${{ }}` парные. Схема GitHub Actions отдельным
+валидатором не прогонялась — только синтаксис YAML.
+
+## 9. Источники (все — исходники upstream, прочитанные при этой проверке)
+
+- `hiddify/hiddify-app` @ `v5.9.15`: `pubspec.yaml`, `dependencies.properties`,
+  `Makefile`, `android/app/build.gradle`, `.github/workflows/build-android.yml`,
+  `.github/actions/setup-flutter/action.yml`, `lib/singbox/model/*`,
+  `lib/features/proxy/{widget/proxy_type_label.dart,model/proxy_entity.dart}`
+- `hiddify/hiddify-core` @ `b736fe99`: `go.mod`
+- `hiddify/hiddify-sing-box` @ `a26e58b3`: `constant/proxy.go`,
+  `option/openconnect.go`, `protocol/openconnect/client.go` (`buildClientOptions`),
+  `option/endpoint.go`
+- `SagerNet/sing-openconnect` @ `29757281a247` (коммит, который резолвит
+  `hiddify-sing-box/go.mod`, `v0.1.1-0.20260929151226-29757281a247`): `http_client.go`
+  (`parseServerURL`, `newHTTPClient`), `options.go` (`ClientOptions`), `go.mod`; плюс
+  ветка `main` — проверено, что запрет query там тот же
+- `hiddify/ray2sing` @ `79ec5633`: `ray2sing/{openvpn.go,common.go,spliter.go,test.go,url_schema.go,convert.go}`
+  и полный список файлов пакета

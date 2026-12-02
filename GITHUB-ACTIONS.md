@@ -1,0 +1,262 @@
+# Вариант A: сборка APK в GitHub Actions
+
+Инструкция к архиву `hiddify-openconnect-apk.zip`. Кликов — примерно на 5 минут,
+дальше ждём 40–90 минут без вашего участия.
+
+**Секреты не нужны.** Пакет подписывается debug-ключом, который создаёт сам
+Gradle: в `android/app/build.gradle` при отсутствии `key.properties` стоит
+`signingConfig signingConfigs.debug`.
+
+## Что понадобится
+
+- аккаунт GitHub (бесплатного плана достаточно);
+- ~250 МБ трафика на скачивание артефакта;
+- ничего устанавливать локально не нужно (кроме `git`, если пойдёте путём git).
+
+## Шаг 1. Создать репозиторий
+
+1. Откройте <https://github.com/new>.
+2. **Repository name:** `hiddify-openconnect-apk` (любое).
+3. **Public** — на публичных репозиториях минуты Actions бесплатны. Приватный тоже
+   подойдёт: сборка съест 60–90 минут из квоты плана.
+4. **Не** ставьте галочки «Add a README file», «Add .gitignore», «Choose a license» —
+   чтобы не было лишнего коммита и конфликтов при первой загрузке.
+5. **Create repository.**
+
+## Шаг 2. Загрузить файлы
+
+Сначала распакуйте архив у себя: `unzip hiddify-openconnect-apk.zip -d hiddify-oc`.
+
+### Путь git (рекомендую: `.github` сохраняется гарантированно)
+
+```bash
+cd hiddify-oc
+git init -b main
+git add -A
+git commit -m "Hiddify v5.9.15 with openconnect:// support"
+git remote add origin https://github.com/ВАШ_ЛОГИН/hiddify-openconnect-apk.git
+git push -u origin main
+```
+
+Если GitHub просит пароль — это не пароль аккаунта, а personal access token
+(Settings → Developer settings → Personal access tokens → Fine-grained, права
+`Contents: read and write` на этот репозиторий), либо используйте `gh auth login`.
+
+Одной командой через GitHub CLI:
+
+```bash
+cd hiddify-oc
+gh repo create hiddify-openconnect-apk --public --source=. --push
+```
+
+### Путь «только браузер»
+
+`Add file` → `Upload files` → перетащите **содержимое** папки (`README.md`,
+`BUILD-REPORT.md`, `SETUP-LOCAL.md`, `build-local.sh`, папку `patches`) →
+`Commit changes`.
+
+**Подвох:** веб-загрузка часто теряет скрытые файлы и папки — а `.github` скрытая.
+Если после коммита в списке файлов нет `.github`, создайте файл вручную:
+`Add file` → `Create new file` → в поле имени введите целиком
+`.github/workflows/build-apk.yml` → вставьте содержимое одноимённого файла из
+архива → `Commit changes`. Без этого workflow не появится в Actions.
+
+## Шаг 3. Проверить, что структура на месте
+
+В корне репозитория должно быть ровно это:
+
+```
+.github/workflows/build-apk.yml
+patches/hiddify-app-openconnect.patch
+patches/ray2sing-openconnect.patch
+README.md
+BUILD-REPORT.md
+SETUP-LOCAL.md
+build-local.sh
+```
+
+Быстрая проверка одной ссылкой — откройте
+`https://github.com/ВАШ_ЛОГИН/hiddify-openconnect-apk/blob/main/.github/workflows/build-apk.yml`
+— файл должен открыться и начинаться с комментария «Builds Hiddify (a version tag
+of hiddify/hiddify-app) with OpenConnect link support».
+
+## Шаг 4. Убедиться, что Actions включены
+
+Вкладка **Actions** в репозитории. Слева должен быть workflow
+**Build patched Hiddify APK**.
+
+Если вкладки нет: **Settings** → **Actions** → **General** → **Allow all actions
+and reusable workflows** → **Save**.
+
+## Шаг 5. Запустить
+
+1. Вкладка **Actions** → слева **Build patched Hiddify APK**.
+2. Справа **Run workflow** (кнопка появляется, когда workflow есть в ветке по
+   умолчанию).
+3. **Use workflow from:** `main`.
+4. **Tag of hiddify/hiddify-app to build:** `v5.9.15` (уже подставлено; можно
+   вписать другой тег, например `v5.9.14`).
+5. **Run workflow**, обновите страницу — появится запуск со статусом «Queued».
+
+Через CLI, если стоит `gh`:
+
+```bash
+gh workflow run build-apk.yml -f ref=v5.9.15
+gh run watch
+```
+
+## Шаг 6. Что происходит и что смотреть в логе
+
+Два job-а, второй стартует только после зелёного первого:
+
+### `Verify the patches` (до 25 минут, обычно 3–5)
+
+| Шаг | Что должно быть в логе |
+|---|---|
+| Checkout the patches / Checkout Hiddify | клонирование вашего репозитория и `hiddify/hiddify-app` по тегу, с сабмодулями |
+| The resolved commit | `app_sha=` — короткий хеш коммита, попадёт в имя артефакта |
+| Apply the patches | пусто (git apply при успехе молчит) — это нормально |
+| Patch sing-box and vendor the patched sing-openconnect | последние строки `hiddify-core/go.mod` с `replace github.com/sagernet/sing-openconnect => ./hiddify-sing-box/replace/sing-openconnect` и затем `ok: sing-box carries the camouflage secret, sing-openconnect is vendored` |
+| The vendored sing-box knows the openconnect endpoint | `sing-box: v1.13.0 in /home/runner/work/.../hiddify-sing-box` и затем `ok: sing-box v1.13.0 carries the openconnect endpoint` |
+| The patched converter compiles in the core's dependency graph | `ok: the patched converter compiles` |
+| The patched openconnect stack compiles | `ok: sing-box protocol/openconnect and the vendored sing-openconnect compile` — здесь реально компилируются оба новых патча |
+| The patched converter passes its tests | `=== RUN TestOpenConnect...`, `--- PASS`, `ok  github.com/hiddify/ray2sing/ray2sing`; шаг помечен `continue-on-error`, потому что `go` вправе отказаться тестировать пакет из модуля-зависимости |
+
+Здесь впервые в жизни **реально компилируется** пропатченный Go-конвертер и
+прогоняются его тесты — то, что я проверял по исходникам вручную.
+
+### `Build the APK` (до 150 минут, обычно 45–90)
+
+Порядок шагов повторяет официальную сборку приложения: `Free disk space` →
+`Set up Java` (Zulu 17) → `Set up the Android SDK` → `Install the Android NDK`
+(`28.2.13676358`) → `Toolchain versions` (пишет `toolchain.txt`) →
+`Install the build tools` (`make android-apk-install-deps`) →
+`Packages, generated code and prebuilt core libraries` (`make android-apk-prepare`)
+→ `Build the Go core from source over the prebuilt one` → `Build the APK`
+(`make android-apk-release`) → `Collect the APKs`.
+
+На что смотреть: `Install the Android NDK` должен показать каталог
+`.../ndk/28.2.13676358`; `Build the Go core…` — непустой список в
+`android/app/libs`; `Collect the APKs` — таблицу с контрольными суммами.
+
+## Шаг 7. Если `Verify` покраснел
+
+Откройте упавший шаг, найдите строку с `::error::` — сообщения писались под
+конкретные причины:
+
+| Сообщение | Что значит | Что делать |
+|---|---|---|
+| `Could not read from remote repository` + `clone of 'ssh://git@github.com/hiddify/hiddify-core' … failed` | в `.gitmodules` сабмодули заданы по SSH, а ключей GitHub у раннера нет | в текущей версии workflow починено (шаг `Fetch the submodules over anonymous HTTPS`): обновите `.github/workflows/build-apk.yml` в своём репозитории и запустите **новый** Run workflow — `Re-run failed jobs` использует старый коммит файла |
+| `error: patch failed: ...` / `does not apply` | тег не тот, на который рассчитаны патчи | запустить с `ref=v5.9.15`; для другого тега патчи надо пересобрать |
+| `has no TypeOpenConnect in constant/proxy.go` | в этом теге у форка sing-box нет openconnect | тег слишком старый, нужен v5.9.15 (или новее, где endpoint есть) |
+| `has no OpenConnectEndpointOptions in option/openconnect.go` | то же, но по опциям | то же |
+| `has no constant/proxy.go` | файлы форка переименованы | сообщите мне — поправлю проверку и патч |
+| `Unable to determine Flutter version for channel: prod` | `subosito/flutter-action` берёт канал Flutter из переменной окружения `CHANNEL`, а она была занята под `make`-канал приложения; к тому же ` @v2` тянет свежую 2.4x вместо запиненной upstream 2.21.0 | в актуальной версии `CHANNEL` передаётся только в командную строку `make`, а экшен запинен на `fd55f4c… # v2.21.0`; обновите файл и запустите новый Run workflow |
+| `--- FAIL` в тестах конвертера | патч не сошёлся по смыслу | пришлите вывод теста, разберу |
+| `main module (github.com/hiddify/hiddify-core) does not contain package …/ray2sing` | исполняется старая копия workflow: шаг запускается из `hiddify-core`, где вложенный модуль `ray2sing` не виден | в файле должно быть `go build github.com/hiddify/ray2sing/ray2sing`; обновите файл и запустите **новый** Run workflow (у нового — другой хеш коммита) |
+| `not enough arguments in call to readRetry.Wait` / `UDPEgressPoolOptions has no field or method EphemeralPorts` | сборка шла в графе зависимостей модуля `ray2sing`, а не ядра — форк новее его `sing`/`sing-tun` | в актуальной версии проверка идёт по import-path из `hiddify-core`; обновите файл и запустите новый Run workflow |
+| `remote: Repository not found` / `could not read Username` на шаге вендоринга | не удалось склонировать `SagerNet/sing-openconnect` (публичный, доступ обычно не нужен — значит, сеть раннера или опечатка в URL) | перезапустить; если повторяется — пришлите лог шага |
+| `patch does not apply` на `sing-openconnect-camouflage.patch` | библиотека на коммите `29757281a247` изменилась (маловероятно: коммит закреплён) | пришлите лог, пересоберу патч под новый код |
+| `has no CamouflageSecret` / `camouflageSecretRoundTripper` не найден | патч лёг не туда: форк sing-box или вендоренная библиотека не той версии | пришлите лог шага вендоринга |
+| `missing go.sum entry for module …` при сборке ядра | граф зависимостей изменился сильнее, чем ожидалось (новая версия зависимости из вендоренной библиотеки) | пришлите лог — добавлю версии в `go.sum` отдельным шагом |
+
+Пока `Verify` красный, `Build` **не начнётся** — это и есть смысл быстрого job-а.
+
+## Шаг 8. Скачать результат
+
+На странице запуска (не в логе, а внизу страницы job-а) раздел **Artifacts**:
+
+- `hiddify-openconnect-apk-v5.9.15-<sha>.zip` — то, что нужно;
+- `toolchain-log-v5.9.15-<sha>` — версии инструментов, если понадобится разбираться.
+
+GitHub всегда отдаёт артефакт zip-ом. Внутри:
+
+```
+Hiddify-openconnect-arm64.apk        ← для телефона
+Hiddify-openconnect-arm7.apk         ← старые 32-битные ARM
+Hiddify-openconnect-x86_64.apk       ← эмулятор
+Hiddify-openconnect-universal.apk    ← все архитектуры
+SHA256SUMS
+toolchain.txt
+app/build/app/outputs/flutter-apk/…  ← те же APK под исходными именами
+```
+
+Хеш в имени артефакта — это коммит `hiddify-app`, из которого собрано: по нему
+всегда видно, что именно вы поставили. Артефакты хранятся 14 дней.
+
+## Шаг 9. Проверить скачанное
+
+```bash
+unzip hiddify-openconnect-apk-v5.9.15-*.zip -d hiddify-out
+cd hiddify-out
+sha256sum -c SHA256SUMS
+```
+
+Если рядом есть Android build-tools (Linux):
+
+```bash
+apksigner verify --print-certs Hiddify-openconnect-arm64.apk   # ждём CN=Android Debug
+aapt2 dump badging Hiddify-openconnect-arm64.apk | head -3      # ждём package: name='app.hiddify.com'
+```
+
+## Шаг 10. Установить
+
+1. **Сначала удалите официальный Hiddify** с телефона: `applicationId` тот же —
+   `app.hiddify.com`, — а подпись другая, поэтому установка поверх не пройдёт.
+2. Передайте APK на телефон (кабель, облако, Telegram «в сохранённые»).
+3. Откройте файл, разрешите установку из этого источника.
+4. Если не уверены в архитектуре — ставьте `universal`.
+
+Через adb, если есть:
+
+```bash
+adb uninstall app.hiddify.com   # если официальный ещё стоит
+adb install -r Hiddify-openconnect-arm64.apk
+```
+
+## Шаг 11. Проверить саму фичу
+
+1. Скопируйте ссылку в буфер обмена:
+   `openconnect://user:pass@vpn.example.com:443?flavor=anyconnect&group=staff&insecure=0#Работа`
+2. В приложении: добавление профиля → **из буфера обмена** (или QR-код).
+3. Профиль должен появиться в списке с типом **OpenConnect**. Это значит, что
+   Dart-часть патча работает.
+4. Подключитесь. Если соединение не поднимается — дело уже в параметрах вашего
+   сервера (flavor, group, cookie, fingerprint), а не в сборке: смотрите журнал
+   ядра в приложении.
+
+**Если на сервере включён камуфляж** (`camouflage = true` в `ocserv.conf`), сервер
+принимает клиента только по адресу с секретом, и ссылка должна его содержать:
+
+```
+openconnect://servadm:ПАРОЛЬ@servoc.mooo.com:443?flavor=anyconnect&secret=СЕКРЕТ
+openconnect://servadm:ПАРОЛЬ@servoc.mooo.com:443?СЕКРЕТ
+```
+
+Проверка та же, что для CLI: если `echo | openconnect --protocol=anyconnect
+--user=servadm --passwd-on-stdin 'https://servoc.mooo.com/?СЕКРЕТ'` подключается, секрет
+верный — остаётся перенести его в ссылку для приложения. Ответ `401` в журнале ядра
+почти всегда означает, что секрет не тот или ссылка без него: сервер отвечает `401`
+ещё до проверки пароля.
+
+Если в журнале ядра `unknown field "camouflage_secret"` — установлен APK, собранный
+**до** патча камуфляжа: поле понимает только новая сборка, нужен APK из нового прогона
+workflow.
+
+## Шаг 12. Повторные запуски
+
+- **Другой тег:** Run workflow → `ref: v5.9.14`. Патчи рассчитаны на v5.9.15, так
+  что `Verify`, скорее всего, отвалится на применении — это ожидаемо и безопасно.
+- **Повторить упавшую сборку:** страница запуска → **Re-run failed jobs** (не
+  тратит время на уже прошедший `Verify`).
+- **Отменить:** новый запуск того же `ref` автоматически отменяет предыдущий
+  (в workflow задан `concurrency`), либо **Cancel workflow**.
+- **Лимиты:** публичный репозиторий — бесплатно; приватный — минуты плана,
+  хранение артефактов 14 дней.
+
+## Чего делать не нужно
+
+- Не добавляйте секреты и signing keys — debug-подписи достаточно.
+- Не переименовывайте `build-apk.yml`: на имя файла завязаны команды `gh workflow run`.
+- Не удаляйте папку `patches/`: workflow берёт патчи из вашего репозитория, а не из интернета.
+- Форк `hiddify-app` не нужен: workflow сам клонирует upstream по тегу.

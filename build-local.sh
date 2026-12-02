@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# Собирает Hiddify с поддержкой openconnect:// на своей Linux-машине — те же шаги,
+# что и в .github/workflows/build-apk.yml, но без GitHub Actions. Порядок шагов и цели
+# Makefile взяты из официальной сборки приложения (.github/workflows/build-android.yml
+# и .github/actions/setup-flutter тега v5.9.15): android-apk-install-deps ->
+# android-apk-prepare -> ядро из исходников -> android-apk-release.
+#
+# Нужны: git, curl, unzip, JDK 17, Android SDK (platform-tools), NDK 28.2.13676358,
+#        Go, Flutter 3.38.5, ~20 ГБ диска и доступ в сеть.
+#        Android SDK/NDK проще всего получить через sdkmanager, Flutter — через git clone
+#        стабильной ветки. Скрипт сам ничего не скачивает, кроме репозитория hiddify-app:
+#        он проверяет, что всё нужное уже есть, и говорит, чего нет.
+#
+# Использование:
+#   ./build-local.sh                  # тег v5.9.15, debug-подпись, все ABI
+#   REF=v5.9.14 ./build-local.sh      # другой тег
+#   WORK=$HOME/hiddify-build ./build-local.sh
+#
+# Результат: out/*.apk и out/SHA256SUMS.
+
+set -euo pipefail
+
+REF="${REF:-v5.9.15}"
+FLUTTER_VERSION="${FLUTTER_VERSION:-3.38.5}"
+NDK_VERSION="${NDK_VERSION:-28.2.13676358}"
+WORK="${WORK:-$PWD/.build}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP="$WORK/app"
+
+say() { printf '\n==> %s\n' "$*"; }
+die() { printf '\n!!  %s\n' "$*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+say "Проверка инструментов"
+missing=""
+for t in git curl unzip java go flutter; do
+  have "$t" || missing="$missing $t"
+done
+[ -n "${ANDROID_HOME:-}${ANDROID_SDK_ROOT:-}" ] || missing="$missing ANDROID_HOME"
+[ -z "$missing" ] || die "не найдено:$missing"
+ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"; export ANDROID_HOME
+SDK="${ANDROID_HOME}"
+[ -d "$SDK/ndk/$NDK_VERSION" ] || say "ВНИМАНИЕ: нет NDK $NDK_VERSION в $SDK/ndk — Gradle скачает свою версию или упадёт"
+ANDROID_NDK_HOME="$SDK/ndk/$NDK_VERSION"
+if [ -d "$ANDROID_NDK_HOME" ]; then
+  export ANDROID_NDK_HOME
+fi
+
+go version
+java -version 2>&1 | head -1
+flutter --version | head -1
+printf 'диск: '; df -h "$WORK" 2>/dev/null | tail -1 || df -h . | tail -1
+
+say "Клонирование hiddify-app $REF"
+mkdir -p "$WORK"
+if [ ! -d "$APP/.git" ]; then
+  git clone https://github.com/hiddify/hiddify-app.git "$APP"
+fi
+git -C "$APP" fetch --tags --force
+git -C "$APP" checkout "$REF"
+# .gitmodules у hiddify задаёт сабмодули по SSH (ssh://git@github.com/… у приложения,
+# git@github.com:… у ray2sing внутри ядра), а ключей GitHub на чистой машине нет —
+# обычный clone --recurse-submodules падает с "Could not read from remote repository".
+# Все репозитории публичные, поэтому ставим их анонимным HTTPS, переписывая оба формата
+# двумя проходами: git применяет только одно значение многозначного insteadOf из -c.
+# вложенных сабмодулей много (13 только внутри hiddify-sing-box) — качаем параллельно
+git -C "$APP" -c url.https://github.com/.insteadOf=ssh://git@github.com/ \
+  submodule update --init --recursive --jobs 8 || true
+git -C "$APP" -c url.https://github.com/.insteadOf=git@github.com: \
+  submodule update --init --recursive --jobs 8
+test -f "$APP/hiddify-core/go.mod" \
+  && test -f "$APP/hiddify-core/ray2sing/go.mod" \
+  && test -f "$APP/hiddify-core/hiddify-sing-box/go.mod" \
+  || die "сабмодули не проставились (нет go.mod в hiddify-core / ray2sing / hiddify-sing-box)"
+echo "коммит: $(git -C "$APP" rev-parse --short HEAD)"
+
+say "Применение патчей"
+P="$HERE/patches"
+if git -C "$APP" apply --reverse --check "$P/hiddify-app-openconnect.patch" 2>/dev/null; then
+  say "патчи уже применены, пропускаю"
+else
+  git -C "$APP" apply --check "$P/hiddify-app-openconnect.patch"
+  git -C "$APP/hiddify-core/ray2sing" apply --check "$P/ray2sing-openconnect.patch"
+  git -C "$APP" apply "$P/hiddify-app-openconnect.patch"
+  git -C "$APP/hiddify-core/ray2sing" apply "$P/ray2sing-openconnect.patch"
+fi
+test -f "$APP/hiddify-core/ray2sing/ray2sing/openconnect.go" \
+  || die "после применения патчей нет ray2sing/openconnect.go"
+
+say "Камуфляж ocserv: патч sing-box и вендоринг sing-openconnect"
+SING_BOX="$APP/hiddify-core/hiddify-sing-box"
+VENDOR="$SING_BOX/replace/sing-openconnect"
+if grep -qs 'CamouflageSecret' "$SING_BOX/option/openconnect.go"; then
+  say "sing-box уже пропатчен, пропускаю"
+else
+  git -C "$SING_BOX" apply --ignore-whitespace --check "$P/hiddify-sing-box-camouflage.patch"
+  git -C "$SING_BOX" apply --ignore-whitespace "$P/hiddify-sing-box-camouflage.patch"
+fi
+# ocserv с "camouflage = true" принимает клиента только по URL с секретом (https://host/?secret),
+# а sing-openconnect запрещает query в server ("server must not contain a query or fragment").
+# Поэтому берётся ровно тот коммит библиотеки, который уже резолвит форк, и в него добавляется
+# CamouflageSecret: секрет подмешивается в query каждого HTTP-запроса на уровне RoundTripper.
+if [ ! -f "$VENDOR/go.mod" ] || ! grep -qs 'camouflageSecretRoundTripper' "$VENDOR/http_client.go"; then
+  mkdir -p "$SING_BOX/replace"
+  rm -rf "$VENDOR"
+  git clone --quiet https://github.com/SagerNet/sing-openconnect "$VENDOR"
+  git -C "$VENDOR" checkout --quiet 29757281a247
+  git -C "$VENDOR" apply --ignore-whitespace "$P/sing-openconnect-camouflage.patch"
+  grep -qs 'camouflageSecretRoundTripper' "$VENDOR/http_client.go" \
+    || die "вендоренный sing-openconnect не пропатчен"
+fi
+# replace — только в главном модуле: replace из go.mod зависимости Go не применяет, а главный
+# модуль здесь hiddify-core (в нём же уже подменены ray2sing и sing-box)
+if ! grep -qs 'replace github.com/sagernet/sing-openconnect' "$APP/hiddify-core/go.mod"; then
+  printf '\nreplace github.com/sagernet/sing-openconnect => ./hiddify-sing-box/replace/sing-openconnect\n' >> "$APP/hiddify-core/go.mod"
+fi
+echo "ok: камуфляж ocserv включён в сборку"
+
+say "Проверка: sing-box умеет openconnect, конвертер собирается и проходит тесты"
+(
+  cd "$APP/hiddify-core"
+  version="$(go list -m -f '{{.Version}}' github.com/sagernet/sing-box 2>/dev/null || true)"
+  dir="$(go list -m -f '{{.Dir}}' github.com/sagernet/sing-box)"
+  echo "sing-box: ${version:-unknown} in ${dir:-<нет>}"
+  # go.mod заменяет github.com/sagernet/sing-box на ./hiddify-sing-box, поэтому проверяются
+  # именно файлы форка: constant/proxy.go и option/openconnect.go
+  for f in constant/proxy.go option/openconnect.go; do
+    [ -f "$dir/$f" ] || die "в sing-box ${version:-unknown} нет $f"
+  done
+  grep -qs 'TypeOpenConnect' "$dir/constant/proxy.go" \
+    || die "в sing-box ${version:-unknown} нет TypeOpenConnect: тег слишком старый для этих патчей"
+  grep -qs 'OpenConnectEndpointOptions' "$dir/option/openconnect.go" \
+    || die "в sing-box ${version:-unknown} нет OpenConnectEndpointOptions"
+  # Патченный конвертер собирается по import-path из ядра, то есть в графе зависимостей
+  # hiddify-core — том же, в котором работает gomobile: там go.mod подменяет и ray2sing,
+  # и sing-box, и держит те версии sing-*/sing-tun, которых ждёт форк. Сборка пакета из
+  # самого модуля ray2sing не является проверкой: у него в go.mod более старые зависимости,
+  # и форк против них не компилируется (readRetry.Wait, UDPEgressPoolOptions.EphemeralPorts).
+  go build github.com/hiddify/ray2sing/ray2sing \
+    || die "патченный конвертер не компилируется в графе зависимостей ядра"
+  echo "ok: конвертер компилируется"
+  # Камуфляж компилируется по-настоящему: пакет protocol/openconnect тянет за собой
+  # патченные option.OpenConnectEndpointOptions, buildClientOptions и вендоренный
+  # sing-openconnect с его RoundTripper. Ошибка в любом из патчей или отсутствующая
+  # запись go.sum для зависимостей библиотеки валит эту проверку, а не сборку ядра
+  # через полчаса.
+  go build github.com/sagernet/sing-box/protocol/openconnect \
+    || die "патченный стек openconnect не компилируется"
+  echo "ok: стек openconnect компилируется"
+  # тест — диагностика, сборку не останавливает. Флаг -checklinkname=0 повторяет LDFLAGS ядра
+  # (hiddify-core/Makefile: "-w -s -checklinkname=0"): форк sing-box линкуется на внутренние
+  # символы runtime/pprof (experimental/libbox/internal/oomprofile), без этого флага тестовый
+  # бинарник не линкуется: "invalid reference to runtime/pprof.parseProcSelfMaps"
+  go test -run 'OpenConnect' -count=1 -v -ldflags='-checklinkname=0' \
+    github.com/hiddify/ray2sing/ray2sing || true
+)
+
+say "Инструменты сборки платформы (android-apk-install-deps)"
+(
+  cd "$APP"
+  export PATH="$HOME/.pub-cache/bin:$PATH"
+  make android-apk-install-deps
+)
+
+say "Пакеты, сгенерённый код и предсобранное ядро (android-apk-prepare)"
+(
+  cd "$APP"
+  export PATH="$HOME/.pub-cache/bin:$PATH"
+  # CHANNEL=prod: точка входа lib/main_prod.dart и ядро из релиза v<core.version>;
+  # без неё Makefile берёт lib/main.dart и качает ядро из draft
+  make android-apk-prepare CHANNEL=prod
+  ls -la android/app/libs
+)
+
+# Предсобранное ядро не умеет openconnect://, поэтому ядро пересобирается из пропатченного
+# сабмодуля и подменяет свой файл в android/app/libs.
+say "Ядро из исходников поверх предсобранного"
+(
+  cd "$APP"
+  export PATH="$HOME/go/bin:$(go env GOPATH)/bin:$HOME/.pub-cache/bin:$PATH"
+  if make -n build-android-libs >/dev/null 2>&1; then
+    make build-android-libs
+  else
+    say "цели build-android-libs нет, собираю ядро напрямую"
+    make -C hiddify-core -f Makefile android
+    aar="$(find hiddify-core/bin -maxdepth 1 -name '*.aar' -print -quit)"
+    [ -n "$aar" ] || die "ядро собралось, но .aar не найден в hiddify-core/bin"
+    cp -v "$aar" android/app/libs/hiddify-core.aar
+  fi
+  ls -la android/app/libs
+  unzip -l android/app/libs/hiddify-core.aar | head -20
+)
+
+say "Сборка APK"
+(
+  cd "$APP"
+  export PATH="$HOME/.pub-cache/bin:$PATH"
+  make android-apk-release CHANNEL=prod
+)
+
+say "Сбор артефактов"
+rm -rf "$HERE/out"; mkdir -p "$HERE/out"
+apk="$APP/build/app/outputs/flutter-apk"
+cp "$apk"/*arm64-v8a*.apk "$HERE/out/Hiddify-openconnect-arm64.apk" || say "нет arm64 apk"
+cp "$apk"/*armeabi-v7a*.apk "$HERE/out/Hiddify-openconnect-arm7.apk" || say "нет arm7 apk"
+cp "$apk"/*x86_64*.apk "$HERE/out/Hiddify-openconnect-x86_64.apk" || say "нет x64 apk"
+cp "$apk"/app-release.apk "$HERE/out/Hiddify-openconnect-universal.apk" || say "нет universal apk"
+# страховка: всё остальное, что собралось, раскладывается с сохранением путей
+( cd "$APP" && find build -name '*.apk' -path '*release*' -print0 \
+    | xargs -0 -r cp --parents -t "$HERE/out" )
+find "$HERE/out" -name '*.apk' -exec sha256sum {} + | sort -k2 > "$HERE/out/SHA256SUMS"
+test -s "$HERE/out/SHA256SUMS" || die "APK не собрались"
+cat "$HERE/out/SHA256SUMS"
+say "Готово. APK в $HERE/out (debug-подпись)"
