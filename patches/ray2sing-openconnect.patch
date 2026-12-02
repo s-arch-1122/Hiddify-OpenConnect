@@ -129,7 +129,7 @@ diff --git a/ray2sing/openconnect.go b/ray2sing/openconnect.go
 new file mode 100644
 --- /dev/null
 +++ b/ray2sing/openconnect.go
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,169 @@
 +package ray2sing
 +
 +import (
@@ -283,13 +283,19 @@ new file mode 100644
 +	return &T.Endpoint{Type: C.TypeOpenConnect, Tag: name, Options: opts}, nil
 +}
 +
-+// openConnectBool reads a switch of the link: 1, true, yes or on.
++// openConnectBool reads a switch of the link: a bare key with no value ("?no_udp"), or
++// 1, true, yes, on. An explicit 0, false, no or off wins, so "insecure=0" turns it off.
 +func openConnectBool(query url.Values, keys ...string) bool {
 +	for _, key := range keys {
-+		switch strings.ToLower(query.Get(key)) {
-+		case "1", "true", "yes", "on":
++		values, ok := query[key]
++		if !ok || len(values) == 0 {
++			continue
++		}
++		switch strings.ToLower(strings.TrimSpace(values[0])) {
++		case "", "1", "true", "yes", "on":
 +			return true
 +		}
++		return false
 +	}
 +	return false
 +}
