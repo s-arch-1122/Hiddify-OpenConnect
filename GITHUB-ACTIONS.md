@@ -120,7 +120,7 @@ gh run watch
 | The vendored sing-box knows the openconnect endpoint | `sing-box: v1.13.0 in /home/runner/work/.../hiddify-sing-box` и затем `ok: sing-box v1.13.0 carries the openconnect endpoint` |
 | The patched converter compiles in the core's dependency graph | `ok: the patched converter compiles` |
 | The patched openconnect stack compiles | `ok: sing-box protocol/openconnect and the vendored sing-openconnect compile` — здесь реально компилируются оба новых патча |
-| The patched converter passes its tests | `=== RUN TestOpenConnect...`, `--- PASS`, `ok  github.com/hiddify/ray2sing/ray2sing`; шаг помечен `continue-on-error`, потому что `go` вправе отказаться тестировать пакет из модуля-зависимости |
+| The patched converter passes its tests | пять строк `=== RUN TestOpenConnect…`, затем `--- PASS` и `ok  github.com/hiddify/ray2sing/ray2sing`. Это гейт: упавший тест останавливает сборку — тесты проверяют разбор ссылки (камуфляж, флаги, ошибки), а не что-то внешнее |
 
 Здесь впервые в жизни **реально компилируется** пропатченный Go-конвертер и
 прогоняются его тесты — то, что я проверял по исходникам вручную.

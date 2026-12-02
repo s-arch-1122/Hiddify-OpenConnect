@@ -39,6 +39,10 @@ fingerprint, no_udp, pfs, mtu, user_agent, os, hostname, ipv6_off, secret.
 Синонимы, которые понимает парсер: `protocol` = flavor, `user`/`password` можно передать
 в query вместо userinfo, `pin` = fingerprint, `no_ipv6` = ipv6_off.
 
+Флаги (`insecure`, `no_udp`, `pfs`, `ipv6_off`, `no_ipv6`) можно писать без значения:
+`?no_udp&pfs` — то же, что `?no_udp=1&pfs=1`. Явный `=0` (или `false`) выключает флаг,
+поэтому `?insecure=0` означает «проверять сертификат».
+
 Если на сервере ocserv включён камуфляж (`camouflage = true`), в ссылку добавляется
 секрет — так же, как он входит в URL сервера:
 
