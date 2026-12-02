@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Tag of hiddify/hiddify-app to build
+        description: Version of hiddify/hiddify-app to build — an upstream tag such as v5.9.15, NOT a branch of this repository
         default: v5.9.15
         required: true
 
@@ -47,10 +47,10 @@ jobs:
       app_sha: ${{ steps.sha.outputs.app_sha }}
     steps:
       # prints the revision of this file into the log, so a stale copy in the repository
-      # cannot be mistaken for a fresh one: the value must be r9
+      # cannot be mistaken for a fresh one: the value must be r11
       - name: Workflow revision
         # quoted: an unquoted YAML scalar cannot contain ": " (the colon in "camouflage: …")
-        run: 'echo "workflow revision r9 — ocserv camouflage: library taken from the Go module cache, bare link flags read as true, converter tests are a gate"'
+        run: 'echo "workflow revision r11 — camouflage secret injected in wrapHTTPTransport, so the XMLPOST carries it too"'
 
       - name: Checkout the patches
         uses: actions/checkout@v6
@@ -67,6 +67,30 @@ jobs:
       # value of a multi-valued insteadOf key given with -c. Expect a few minutes here:
       # hiddify-sing-box itself carries 13 nested submodules (replace/gvisor, replace/tailscale,
       # replace/sing, …), and they are fetched in parallel with --jobs 8.
+      # the ref belongs to hiddify/hiddify-app, not to the repository that holds this workflow.
+      # A branch of your own repository (v5.9.15_OpenConnect and the like) makes actions/checkout
+      # retry three "git fetch" calls and then fail with a bare "exit code 1" and no explanation,
+      # so the ref is checked against upstream first
+      - name: The requested ref exists upstream
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          if [ -z "${REF}" ]; then
+            echo "::error::ref is empty — put the upstream tag to build, for example v5.9.15"
+            exit 1
+          fi
+          if git ls-remote --exit-code https://github.com/hiddify/hiddify-app "refs/tags/${REF}" >/dev/null 2>&1 \
+             || git ls-remote --exit-code https://github.com/hiddify/hiddify-app "refs/heads/${REF}" >/dev/null 2>&1; then
+            echo "ok: ${REF} exists in hiddify/hiddify-app"
+          else
+            echo "::error::'${REF}' is not a tag of hiddify/hiddify-app. The ref is the upstream version to build (v5.9.15), not a branch of your own repository — your patches are already used from there"
+            echo "recent tags of hiddify/hiddify-app:"
+            git ls-remote --tags https://github.com/hiddify/hiddify-app \
+              | sed -n 's#.*refs/tags/##p' | grep -v '\^{}' | tail -12
+            exit 1
+          fi
+
       - name: Checkout Hiddify
         uses: actions/checkout@v6
         with:
@@ -148,8 +172,12 @@ jobs:
           ( cd "$STAGE"
             git apply --ignore-whitespace --check "$P/sing-openconnect-camouflage.patch"
             git apply --ignore-whitespace "$P/sing-openconnect-camouflage.patch" )
-          grep -qs camouflageSecretRoundTripper "$STAGE/http_client.go" || {
+          # the secret must be added inside wrapHTTPTransport: the authentication request goes
+          # through the frontend's own http.Client, not through the one newHTTPClient returns
+          grep -qs 'transport = &camouflageSecretRoundTripper' "$STAGE/oidc.go" || {
             echo "::error::the sing-openconnect camouflage patch did not apply"; exit 1; }
+          if grep -qs 'camouflageSecretRoundTripper' "$STAGE/http_client.go"; then
+            echo "::error::the old patch variant (client-level) is in effect, the XMLPOST would go out without the secret"; exit 1; fi
           rm -rf "$VENDOR"
           mkdir -p "$(dirname "$VENDOR")"
           cp -r "$STAGE" "$VENDOR"
@@ -256,6 +284,30 @@ jobs:
 
       # the same submodule handling as in the verify job — SSH URLs in .gitmodules,
       # anonymous HTTPS in two passes
+      # the ref belongs to hiddify/hiddify-app, not to the repository that holds this workflow.
+      # A branch of your own repository (v5.9.15_OpenConnect and the like) makes actions/checkout
+      # retry three "git fetch" calls and then fail with a bare "exit code 1" and no explanation,
+      # so the ref is checked against upstream first
+      - name: The requested ref exists upstream
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          if [ -z "${REF}" ]; then
+            echo "::error::ref is empty — put the upstream tag to build, for example v5.9.15"
+            exit 1
+          fi
+          if git ls-remote --exit-code https://github.com/hiddify/hiddify-app "refs/tags/${REF}" >/dev/null 2>&1 \
+             || git ls-remote --exit-code https://github.com/hiddify/hiddify-app "refs/heads/${REF}" >/dev/null 2>&1; then
+            echo "ok: ${REF} exists in hiddify/hiddify-app"
+          else
+            echo "::error::'${REF}' is not a tag of hiddify/hiddify-app. The ref is the upstream version to build (v5.9.15), not a branch of your own repository — your patches are already used from there"
+            echo "recent tags of hiddify/hiddify-app:"
+            git ls-remote --tags https://github.com/hiddify/hiddify-app \
+              | sed -n 's#.*refs/tags/##p' | grep -v '\^{}' | tail -12
+            exit 1
+          fi
+
       - name: Checkout Hiddify
         uses: actions/checkout@v6
         with:
@@ -363,8 +415,12 @@ jobs:
           ( cd "$STAGE"
             git apply --ignore-whitespace --check "$P/sing-openconnect-camouflage.patch"
             git apply --ignore-whitespace "$P/sing-openconnect-camouflage.patch" )
-          grep -qs camouflageSecretRoundTripper "$STAGE/http_client.go" || {
+          # the secret must be added inside wrapHTTPTransport: the authentication request goes
+          # through the frontend's own http.Client, not through the one newHTTPClient returns
+          grep -qs 'transport = &camouflageSecretRoundTripper' "$STAGE/oidc.go" || {
             echo "::error::the sing-openconnect camouflage patch did not apply"; exit 1; }
+          if grep -qs 'camouflageSecretRoundTripper' "$STAGE/http_client.go"; then
+            echo "::error::the old patch variant (client-level) is in effect, the XMLPOST would go out without the secret"; exit 1; fi
           rm -rf "$VENDOR"
           mkdir -p "$(dirname "$VENDOR")"
           cp -r "$STAGE" "$VENDOR"
