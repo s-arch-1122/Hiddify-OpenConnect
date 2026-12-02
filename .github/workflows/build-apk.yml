@@ -47,10 +47,10 @@ jobs:
       app_sha: ${{ steps.sha.outputs.app_sha }}
     steps:
       # prints the revision of this file into the log, so a stale copy in the repository
-      # cannot be mistaken for a fresh one: the value must be r8
+      # cannot be mistaken for a fresh one: the value must be r9
       - name: Workflow revision
         # quoted: an unquoted YAML scalar cannot contain ": " (the colon in "camouflage: …")
-        run: 'echo "workflow revision r8 — r7 plus ocserv camouflage: sing-box patched (CamouflageSecret), patched sing-openconnect vendored and wired into hiddify-core/go.mod"'
+        run: 'echo "workflow revision r9 — ocserv camouflage: library taken from the Go module cache, bare link flags read as true, converter tests are a gate"'
 
       - name: Checkout the patches
         uses: actions/checkout@v6
@@ -233,9 +233,10 @@ jobs:
       # hiddify-core/Makefile ("-w -s -checklinkname=0 …"), which the android target passes to
       # gomobile: the vendored sing-box links against runtime/pprof internals
       # (experimental/libbox/internal/oomprofile), and a test binary without that flag is rejected
-      # with "invalid reference to runtime/pprof.parseProcSelfMaps".
+      # with "invalid reference to runtime/pprof.parseProcSelfMaps". The flag fixes the linking, so
+      # the tests really run, and they are a gate now: they check the converter's own logic
+      # (a bare flag such as "?no_udp" used to be read as false, and only the test noticed).
       - name: The patched converter passes its tests
-        continue-on-error: true
         run: |
           set -euo pipefail
           cd app/hiddify-core
