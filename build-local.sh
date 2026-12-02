@@ -98,16 +98,35 @@ else
 fi
 # ocserv с "camouflage = true" принимает клиента только по URL с секретом (https://host/?secret),
 # а sing-openconnect запрещает query в server ("server must not contain a query or fragment").
-# Поэтому берётся ровно тот коммит библиотеки, который уже резолвит форк, и в него добавляется
-# CamouflageSecret: секрет подмешивается в query каждого HTTP-запроса на уровне RoundTripper.
+# Поэтому берётся ровно то дерево библиотеки, которое компилирует сама сборка — из кэша модулей
+# Go: закреплённый форком коммит 29757281a247 в репозитории есть, но недостижим из ветвей, и
+# checkout по SHA падает с "pathspec did not match". В дерево добавляется CamouflageSecret:
+# секрет подмешивается в query каждого HTTP-запроса на уровне RoundTripper.
 if [ ! -f "$VENDOR/go.mod" ] || ! grep -qs 'camouflageSecretRoundTripper' "$VENDOR/http_client.go"; then
+  SOURCE="$( cd "$APP/hiddify-core" && go list -m -f '{{.Dir}}' github.com/sagernet/sing-openconnect 2>/dev/null || true )"
+  if [ -z "$SOURCE" ] || [ ! -f "$SOURCE/go.mod" ]; then
+    ( cd "$APP/hiddify-core" && go mod download github.com/sagernet/sing-openconnect >/dev/null 2>&1 || true )
+    SOURCE="$( cd "$APP/hiddify-core" && go list -m -f '{{.Dir}}' github.com/sagernet/sing-openconnect )"
+  fi
+  [ -n "$SOURCE" ] && [ -f "$SOURCE/go.mod" ] \
+    || die "не удалось взять sing-openconnect из кэша модулей Go"
+  say "источник sing-openconnect: $SOURCE"
+  # патч применяется во временном каталоге ВНЕ git-репозитория: внутри чекаута git apply
+  # разрешает пути относительно объемлющего репозитория, ничего не применяет и всё равно
+  # возвращает 0 — так молча собирается непропатченное дерево
+  STAGE="$(mktemp -d)"
+  cp -r "$SOURCE/." "$STAGE/"
+  chmod -R u+w "$STAGE"
+  ( cd "$STAGE" && git apply --ignore-whitespace --check "$P/sing-openconnect-camouflage.patch" ) \
+    || die "патч sing-openconnect-camouflage не подходит к дереву из кэша"
+  ( cd "$STAGE" && git apply --ignore-whitespace "$P/sing-openconnect-camouflage.patch" )
+  grep -qs 'camouflageSecretRoundTripper' "$STAGE/http_client.go" \
+    || die "вендоренный sing-openconnect не пропатчен"
   mkdir -p "$SING_BOX/replace"
   rm -rf "$VENDOR"
-  git clone --quiet https://github.com/SagerNet/sing-openconnect "$VENDOR"
-  git -C "$VENDOR" checkout --quiet 29757281a247
-  git -C "$VENDOR" apply --ignore-whitespace "$P/sing-openconnect-camouflage.patch"
-  grep -qs 'camouflageSecretRoundTripper' "$VENDOR/http_client.go" \
-    || die "вендоренный sing-openconnect не пропатчен"
+  cp -r "$STAGE" "$VENDOR"
+  rm -rf "$STAGE"
+  say "вендоренный sing-openconnect пропатчен"
 fi
 # replace — только в главном модуле: replace из go.mod зависимости Go не применяет, а главный
 # модуль здесь hiddify-core (в нём же уже подменены ray2sing и sing-box)

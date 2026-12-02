@@ -116,7 +116,7 @@ gh run watch
 | Checkout the patches / Checkout Hiddify | клонирование вашего репозитория и `hiddify/hiddify-app` по тегу, с сабмодулями |
 | The resolved commit | `app_sha=` — короткий хеш коммита, попадёт в имя артефакта |
 | Apply the patches | пусто (git apply при успехе молчит) — это нормально |
-| Patch sing-box and vendor the patched sing-openconnect | последние строки `hiddify-core/go.mod` с `replace github.com/sagernet/sing-openconnect => ./hiddify-sing-box/replace/sing-openconnect` и затем `ok: sing-box carries the camouflage secret, sing-openconnect is vendored` |
+| Patch sing-box and vendor the patched sing-openconnect | `vendoring sing-openconnect from /home/runner/go/pkg/mod/github.com/sagernet/sing-openconnect@v0.1.1-…`, строки `hiddify-core/go.mod` со `replace github.com/sagernet/sing-openconnect => ./hiddify-sing-box/replace/sing-openconnect` и затем `ok: sing-box carries the camouflage secret, sing-openconnect is vendored` |
 | The vendored sing-box knows the openconnect endpoint | `sing-box: v1.13.0 in /home/runner/work/.../hiddify-sing-box` и затем `ok: sing-box v1.13.0 carries the openconnect endpoint` |
 | The patched converter compiles in the core's dependency graph | `ok: the patched converter compiles` |
 | The patched openconnect stack compiles | `ok: sing-box protocol/openconnect and the vendored sing-openconnect compile` — здесь реально компилируются оба новых патча |
@@ -155,8 +155,9 @@ gh run watch
 | `--- FAIL` в тестах конвертера | патч не сошёлся по смыслу | пришлите вывод теста, разберу |
 | `main module (github.com/hiddify/hiddify-core) does not contain package …/ray2sing` | исполняется старая копия workflow: шаг запускается из `hiddify-core`, где вложенный модуль `ray2sing` не виден | в файле должно быть `go build github.com/hiddify/ray2sing/ray2sing`; обновите файл и запустите **новый** Run workflow (у нового — другой хеш коммита) |
 | `not enough arguments in call to readRetry.Wait` / `UDPEgressPoolOptions has no field or method EphemeralPorts` | сборка шла в графе зависимостей модуля `ray2sing`, а не ядра — форк новее его `sing`/`sing-tun` | в актуальной версии проверка идёт по import-path из `hiddify-core`; обновите файл и запустите новый Run workflow |
-| `remote: Repository not found` / `could not read Username` на шаге вендоринга | не удалось склонировать `SagerNet/sing-openconnect` (публичный, доступ обычно не нужен — значит, сеть раннера или опечатка в URL) | перезапустить; если повторяется — пришлите лог шага |
-| `patch does not apply` на `sing-openconnect-camouflage.patch` | библиотека на коммите `29757281a247` изменилась (маловероятно: коммит закреплён) | пришлите лог, пересоберу патч под новый код |
+| `error: pathspec '29757281a247' did not match any file(s) known to git` | исполняется старая копия workflow (r7 и раньше): она брала библиотеку через `git clone` + `git checkout` по SHA, а этот коммит недостижим из ветвей репозитория | в актуальной версии источник — кэш модулей Go; обновите файл и запустите **новый** Run workflow |
+| `cannot resolve sing-openconnect in the Go module cache` | Go не смог скачать модуль (сеть/прокси раннера) либо `replace` уже подменяет его раньше времени | перезапустить; если повторяется — пришлите лог шага, посмотрю `go list -m all` |
+| `patch does not apply` / `the sing-openconnect camouflage patch did not apply` на `sing-openconnect-camouflage.patch` | форк стал резолвить другую версию библиотеки, и патч разошёлся с новым кодом | пришлите лог, пересоберу патч под новую версию |
 | `has no CamouflageSecret` / `camouflageSecretRoundTripper` не найден | патч лёг не туда: форк sing-box или вендоренная библиотека не той версии | пришлите лог шага вендоринга |
 | `missing go.sum entry for module …` при сборке ядра | граф зависимостей изменился сильнее, чем ожидалось (новая версия зависимости из вендоренной библиотеки) | пришлите лог — добавлю версии в `go.sum` отдельным шагом |
 

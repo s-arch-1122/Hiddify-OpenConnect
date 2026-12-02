@@ -206,7 +206,7 @@ REF=v5.9.14 ./build-local.sh                 # другой тег
 | Проверка инструментов | версии, наличие NDK, свободное место | секунды |
 | Клонирование hiddify-app | git clone с сабмодулями, checkout тега | 2–5 мин |
 | Применение патчей | `git apply` патчей приложения и конвертера; если уже применены — пропуск | секунды |
-| Камуфляж ocserv | патч `hiddify-sing-box`, клон и патч `sing-openconnect` в `hiddify-sing-box/replace/`, строка `replace` в `hiddify-core/go.mod` | до 1 мин |
+| Камуфляж ocserv | патч `hiddify-sing-box`, вендоринг пропатченного `sing-openconnect` из кэша модулей Go в `hiddify-sing-box/replace/`, строка `replace` в `hiddify-core/go.mod` | до 1 мин |
 | Проверка sing-box и конвертера | `grep` по `constant/proxy.go`, `option/openconnect.go`, `go build`, `go test -run OpenConnect` | 3–6 мин |
 | android-apk-install-deps | SDK-пакеты, gomobile, инструменты платформы | 5–15 мин |
 | android-apk-prepare | `pub get`, `build_runner`, `slang`, предсобранное ядро и ассеты | 10–20 мин |
@@ -286,8 +286,8 @@ openconnect://servadm:ПАРОЛЬ@servoc.mooo.com:443?СЕКРЕТ
 | `Could not read from remote repository` / `clone of 'ssh://git@github.com/…' failed` | `.gitmodules` у hiddify задаёт сабмодули по SSH, ключей GitHub на машине нет | в текущем `build-local.sh` это починено (анонимный HTTPS в два прохода); если ставите руками — команды из раздела «Без скрипта» |
 | `patch does not apply` / `patch failed` | не тот тег или сабмодули не на месте | `git -C .build/app status`, `git -C .build/app submodule update --init --recursive` |
 | `undefined: firstNonEmpty` | сабмодуль `ray2sing` на другой ревизии, патч лёг не туда | `git -C .build/app submodule update --init --recursive`, перезапуск |
-| `fatal: could not read Username for 'https://github.com'` на шаге камуфляжа | не удалось склонировать `SagerNet/sing-openconnect` (репозиторий публичный; обычно это сеть или прокси) | `export HTTPS_PROXY=...` и перезапуск; каталог `.build/app/hiddify-core/hiddify-sing-box/replace/sing-openconnect` можно склонировать руками |
-| `patch does not apply` на `sing-openconnect-camouflage.patch` | библиотека не на коммите `29757281a247` | `git -C …/replace/sing-openconnect log --oneline -1`, удалить каталог и перезапустить скрипт |
+| `не удалось взять sing-openconnect из кэша модулей Go` | Go не смог скачать модуль (нет сети/прокси) | `export HTTPS_PROXY=...`, `cd .build/app/hiddify-core && go mod download github.com/sagernet/sing-openconnect`, перезапуск |
+| `патч sing-openconnect-camouflage не подходит к дереву из кэша` | форк стал резолвить другую версию библиотеки | `cd .build/app/hiddify-core && go list -m -f '{{.Dir}} {{.Version}}' github.com/sagernet/sing-openconnect`, пришлите вывод — пересоберу патч |
 | `missing go.sum entry for module …` | граф зависимостей разошёлся сильнее ожидаемого | `cd .build/app/hiddify-core && go mod tidy`, затем перезапуск |
 | `Could not resolve` / таймауты скачивания | сеть или прокси | `export HTTPS_PROXY=...` и перезапуск |
 | `Java heap space` / `GC overhead` | мало heap | `export GRADLE_OPTS="-Xmx8g"` |
@@ -308,9 +308,14 @@ git apply ../patches/hiddify-app-openconnect.patch
 git -C hiddify-core/ray2sing apply ../../../patches/ray2sing-openconnect.patch
 # камуфляж ocserv: патч форка, вендоринг библиотеки и строка replace в главном модуле
 git -C hiddify-core/hiddify-sing-box apply ../../../patches/hiddify-sing-box-camouflage.patch
-git clone https://github.com/SagerNet/sing-openconnect hiddify-core/hiddify-sing-box/replace/sing-openconnect
-git -C hiddify-core/hiddify-sing-box/replace/sing-openconnect checkout 29757281a247
-git -C hiddify-core/hiddify-sing-box/replace/sing-openconnect apply ../../../../../patches/sing-openconnect-camouflage.patch
+# библиотека берётся из кэша модулей Go: закреплённый коммит недостижим из ветвей репозитория,
+# и checkout по SHA падает с "pathspec did not match"; патч накладывается вне git-репозитория
+PATCHES="$(cd ../patches && pwd)"
+SRC="$(cd hiddify-core && go list -m -f '{{.Dir}}' github.com/sagernet/sing-openconnect)"
+STAGE="$(mktemp -d)" && cp -r "$SRC/." "$STAGE/" && chmod -R u+w "$STAGE"
+( cd "$STAGE" && git apply --ignore-whitespace "$PATCHES/sing-openconnect-camouflage.patch" )
+mkdir -p hiddify-core/hiddify-sing-box/replace
+cp -r "$STAGE" hiddify-core/hiddify-sing-box/replace/sing-openconnect && rm -rf "$STAGE"
 echo 'replace github.com/sagernet/sing-openconnect => ./hiddify-sing-box/replace/sing-openconnect' >> hiddify-core/go.mod
 make android-apk-install-deps
 make android-apk-prepare CHANNEL=prod
@@ -319,10 +324,11 @@ make build-android-libs && make android-apk-release CHANNEL=prod
 `CHANNEL=prod` обязателен: в Makefile приложения от него зависят точка входа
 (`lib/main_prod.dart`) и ссылка на ядро (`v<core.version>` вместо `draft`). Без него
 соберётся не тот вариант. В окружении его держать не нужно — и в CI нельзя:
-`subosito/flutter-action` читает `CHANNEL` как канал Flutter.```
+`subosito/flutter-action` читает `CHANNEL` как канал Flutter.
+```
 
-(патчи лежат рядом с каталогом `app/`; из `app/hiddify-core/ray2sing` до них —
-три уровня вверх, из `…/replace/sing-openconnect` — пять. Если цели
+(патчи лежат рядом с каталогом `app/`: из `app/hiddify-core/ray2sing` до них — три уровня
+вверх, а в блоке камуфляжа путь считается в переменную `PATCHES`. Если цели
 `build-android-libs` в теге нет, ядро собирается как
 `make -C hiddify-core -f Makefile android`, а полученный `.aar` из
 `hiddify-core/bin/` копируется в `android/app/libs/hiddify-core.aar`. APK появятся
