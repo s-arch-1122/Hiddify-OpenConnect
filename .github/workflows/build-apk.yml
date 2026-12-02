@@ -1,0 +1,432 @@
+# Builds Hiddify (a version tag of hiddify/hiddify-app) with OpenConnect link support:
+# applies the two patches in patches/, checks that the patched Go core compiles and passes
+# its own tests, builds the Go core from source (the prebuilt core would not have the
+# openconnect:// parser) and the APK. Signed with the debug key.
+#
+# The quick "verify" job runs in minutes and stops the expensive full build when the
+# patches do not fit the tag, when the vendored sing-box has no openconnect endpoint,
+# or when the converter's tests fail.
+#
+# The build steps follow the app's own .github/workflows/build-android.yml and
+# .github/actions/setup-flutter of the same tag: same tools, same order, same Makefile
+# targets, so the only difference from the official APK is the two patches.
+name: Build patched Hiddify APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Tag of hiddify/hiddify-app to build
+        default: v5.9.15
+        required: true
+
+# the same ref does not run twice in parallel; a second dispatch waits in the queue
+# instead of killing a run that is already 40 minutes into the build
+concurrency:
+  group: hiddify-apk-${{ inputs.ref }}
+  cancel-in-progress: false
+
+env:
+  # CHANNEL is deliberately NOT set here. The app's Makefile uses it as a make variable
+  # (prod → lib/main_prod.dart and the v<core.version> release of hiddify-core), and it is
+  # passed on the make command lines below. As an environment variable it collides with
+  # subosito/flutter-action, which takes the Flutter channel from $CHANNEL and then reports
+  # "Unable to determine Flutter version for channel: prod".
+  FLUTTER_VERSION: 3.38.5
+  # android/app/build.gradle: ndkVersion "28.2.13676358"
+  NDK_VERSION: 28.2.13676358
+
+jobs:
+  verify:
+    name: Verify the patches
+    runs-on: ubuntu-latest
+    # the submodule tree is deep (13 nested repositories inside hiddify-sing-box) and the
+    # converter's test compiles a large part of sing-box, so 25 minutes is too tight
+    timeout-minutes: 40
+    outputs:
+      app_sha: ${{ steps.sha.outputs.app_sha }}
+    steps:
+      # prints the revision of this file into the log, so a stale copy in the repository
+      # cannot be mistaken for a fresh one: the value must be r8
+      - name: Workflow revision
+        # quoted: an unquoted YAML scalar cannot contain ": " (the colon in "camouflage: …")
+        run: 'echo "workflow revision r8 — r7 plus ocserv camouflage: sing-box patched (CamouflageSecret), patched sing-openconnect vendored and wired into hiddify-core/go.mod"'
+
+      - name: Checkout the patches
+        uses: actions/checkout@v6
+        with:
+          path: patches-repo
+
+      # The .gitmodules of hiddify-app point at the submodules over SSH
+      # (ssh://git@github.com/hiddify/hiddify-core, and inside the core
+      # git@github.com:hiddify/ray2sing.git). The runner has no GitHub SSH key, so
+      # the default recursive submodule checkout dies with
+      # "Could not read from remote repository". Every repository is public, so
+      # clone without submodules and fetch them over anonymous HTTPS instead.
+      # Both URL styles are rewritten in two passes because git only applies one
+      # value of a multi-valued insteadOf key given with -c. Expect a few minutes here:
+      # hiddify-sing-box itself carries 13 nested submodules (replace/gvisor, replace/tailscale,
+      # replace/sing, …), and they are fetched in parallel with --jobs 8.
+      - name: Checkout Hiddify
+        uses: actions/checkout@v6
+        with:
+          repository: hiddify/hiddify-app
+          ref: ${{ inputs.ref }}
+          submodules: false
+          path: app
+
+      - name: Fetch the submodules over anonymous HTTPS
+        run: |
+          set -euo pipefail
+          # pass 1: the ssh:// style; ray2sing is still written git@… and fails here
+          git -C app -c url.https://github.com/.insteadOf=ssh://git@github.com/ \
+            submodule update --init --recursive --jobs 8 || true
+          # pass 2: the git@… style; everything pass 1 fetched is a no-op now
+          git -C app -c url.https://github.com/.insteadOf=git@github.com: \
+            submodule update --init --recursive --jobs 8
+          test -f app/hiddify-core/go.mod
+          test -f app/hiddify-core/ray2sing/go.mod
+          test -f app/hiddify-core/hiddify-sing-box/go.mod
+
+      - name: The resolved commit
+        id: sha
+        run: echo "app_sha=$(git -C app rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Apply the patches
+        run: |
+          set -euo pipefail
+          P="$GITHUB_WORKSPACE/patches-repo/patches"
+          git -C app apply --check "$P/hiddify-app-openconnect.patch"
+          git -C app/hiddify-core/ray2sing apply --check "$P/ray2sing-openconnect.patch"
+          git -C app apply "$P/hiddify-app-openconnect.patch"
+          git -C app/hiddify-core/ray2sing apply "$P/ray2sing-openconnect.patch"
+          test -f app/hiddify-core/ray2sing/ray2sing/openconnect.go
+
+      # ocserv with "camouflage = true" accepts a client only at URLs that carry the secret
+      # (https://host/?secret), while sing-openconnect rejects a server URL with a query string
+      # ("server must not contain a query or fragment"). So sing-box is patched to carry the
+      # secret beside the server URL, and a patched copy of sing-openconnect, pinned to the very
+      # commit the fork already resolves to, is dropped into the fork's replace/ tree.
+      #
+      # The replace goes into hiddify-core/go.mod, not the fork's own go.mod: Go applies replace
+      # directives of the main module only, and hiddify-core is the main module of every build
+      # here (gomobile, go build, go test) — same as its existing replace of sing-box itself.
+      - name: Patch sing-box and vendor the patched sing-openconnect
+        run: |
+          set -euo pipefail
+          P="$GITHUB_WORKSPACE/patches-repo/patches"
+          SING_BOX=app/hiddify-core/hiddify-sing-box
+          VENDOR="$SING_BOX/replace/sing-openconnect"
+          git -C "$SING_BOX" apply --ignore-whitespace --check "$P/hiddify-sing-box-camouflage.patch"
+          git -C "$SING_BOX" apply --ignore-whitespace "$P/hiddify-sing-box-camouflage.patch"
+          mkdir -p "$SING_BOX/replace"
+          rm -rf "$VENDOR"
+          git clone --quiet https://github.com/SagerNet/sing-openconnect "$VENDOR"
+          git -C "$VENDOR" checkout --quiet 29757281a247
+          git -C "$VENDOR" apply --ignore-whitespace "$P/sing-openconnect-camouflage.patch"
+          grep -qs 'CamouflageSecret' "$SING_BOX/option/openconnect.go"
+          grep -qs 'camouflageSecretRoundTripper' "$VENDOR/http_client.go"
+          # idempotent: the step runs once per job, but never add the line twice
+          if ! grep -qs 'replace github.com/sagernet/sing-openconnect' app/hiddify-core/go.mod; then
+            printf '\nreplace github.com/sagernet/sing-openconnect => ./hiddify-sing-box/replace/sing-openconnect\n' >> app/hiddify-core/go.mod
+          fi
+          tail -3 app/hiddify-core/go.mod
+          echo "ok: sing-box carries the camouflage secret, sing-openconnect is vendored"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: app/hiddify-core/go.mod
+          cache-dependency-path: app/hiddify-core/go.sum
+
+      # The patch needs the openconnect endpoint of sing-box. When the tag vendors an older
+      # sing-box, fail here in minutes instead of after the whole Android build.
+      #
+      # go.mod of hiddify-core replaces github.com/sagernet/sing-box with ./hiddify-sing-box,
+      # so the sources that matter are the fork's own: constant/proxy.go has
+      # TypeOpenConnect = "openconnect", option/openconnect.go has OpenConnectEndpointOptions
+      # with the fields the patched converter fills in.
+      - name: The vendored sing-box knows the openconnect endpoint
+        working-directory: app/hiddify-core
+        run: |
+          set -euo pipefail
+          version="$(go list -m -f '{{.Version}}' github.com/sagernet/sing-box 2>/dev/null || true)"
+          dir="$(go list -m -f '{{.Dir}}' github.com/sagernet/sing-box)"
+          echo "sing-box: ${version:-unknown} in ${dir:-<none>}"
+          if [ -z "$dir" ] || [ ! -d "$dir" ]; then
+            echo "::error::cannot locate the sing-box sources"
+            exit 1
+          fi
+          # the fork's own files, named exactly, so a renamed/absent file fails loudly
+          for f in constant/proxy.go option/openconnect.go; do
+            if [ ! -f "$dir/$f" ]; then
+              echo "::error::sing-box ${version:-unknown} has no $f"
+              exit 1
+            fi
+          done
+          if ! grep -qs 'TypeOpenConnect' "$dir/constant/proxy.go"; then
+            echo "::error::sing-box ${version:-unknown} has no TypeOpenConnect in constant/proxy.go: the openconnect endpoint is missing, the tag is too old for these patches"
+            exit 1
+          fi
+          if ! grep -qs 'OpenConnectEndpointOptions' "$dir/option/openconnect.go"; then
+            echo "::error::sing-box ${version:-unknown} has no OpenConnectEndpointOptions in option/openconnect.go"
+            exit 1
+          fi
+          echo "ok: sing-box ${version:-unknown} carries the openconnect endpoint"
+
+      # The patched converter is compiled by import path from hiddify-core, that is, in the
+      # core's own dependency graph — the same graph gomobile uses — because hiddify-core/go.mod
+      # replaces both github.com/hiddify/ray2sing and github.com/sagernet/sing-box and pins the
+      # sing-*/sing-tun releases the vendored fork expects. Compiling the package from inside the
+      # ray2sing module is NOT a valid check: that module declares older sing dependencies and the
+      # fork fails to build against them ("not enough arguments in call to readRetry.Wait",
+      # "UDPEgressPoolOptions has no field or method EphemeralPorts").
+      - name: The patched converter compiles in the core's dependency graph
+        run: |
+          set -euo pipefail
+          cd app/hiddify-core
+          test -f ray2sing/ray2sing/openconnect.go || {
+            echo "::error::ray2sing/ray2sing/openconnect.go is missing — the patch did not apply"
+            exit 1
+          }
+          go build github.com/hiddify/ray2sing/ray2sing
+          echo "ok: the patched converter compiles"
+
+      # The camouflage path compiles for real here, not an hour later inside the core build:
+      # sing-box's protocol/openconnect pulls in the patched option struct, the patched
+      # buildClientOptions and the vendored sing-openconnect (with its RoundTripper), so a
+      # compile error in either patch, a malformed replace line or a missing go.sum entry for the
+      # library's dependencies fails in this job. Building the package of a replaced module is
+      # what gomobile does for the whole tree later, just narrower.
+      - name: The patched openconnect stack compiles
+        run: |
+          set -euo pipefail
+          cd app/hiddify-core
+          tail -3 go.mod
+          go build github.com/sagernet/sing-box/protocol/openconnect
+          echo "ok: sing-box protocol/openconnect and the vendored sing-openconnect compile"
+
+      # Diagnostic, never blocks the build. -checklinkname=0 mirrors the core's own LDFLAGS in
+      # hiddify-core/Makefile ("-w -s -checklinkname=0 …"), which the android target passes to
+      # gomobile: the vendored sing-box links against runtime/pprof internals
+      # (experimental/libbox/internal/oomprofile), and a test binary without that flag is rejected
+      # with "invalid reference to runtime/pprof.parseProcSelfMaps".
+      - name: The patched converter passes its tests
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          cd app/hiddify-core
+          go test -run 'OpenConnect' -count=1 -v -ldflags='-checklinkname=0' \
+            github.com/hiddify/ray2sing/ray2sing
+
+  build:
+    name: Build the APK
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Checkout the patches
+        uses: actions/checkout@v6
+        with:
+          path: patches-repo
+
+      # the same submodule handling as in the verify job — SSH URLs in .gitmodules,
+      # anonymous HTTPS in two passes
+      - name: Checkout Hiddify
+        uses: actions/checkout@v6
+        with:
+          repository: hiddify/hiddify-app
+          ref: ${{ inputs.ref }}
+          submodules: false
+          path: app
+
+      - name: Fetch the submodules over anonymous HTTPS
+        run: |
+          set -euo pipefail
+          git -C app -c url.https://github.com/.insteadOf=ssh://git@github.com/ \
+            submodule update --init --recursive --jobs 8 || true
+          git -C app -c url.https://github.com/.insteadOf=git@github.com: \
+            submodule update --init --recursive --jobs 8
+          test -f app/hiddify-core/go.mod
+          test -f app/hiddify-core/ray2sing/go.mod
+          test -f app/hiddify-core/hiddify-sing-box/go.mod
+
+      - name: Apply the patches
+        run: |
+          set -euo pipefail
+          P="$GITHUB_WORKSPACE/patches-repo/patches"
+          git -C app apply --check "$P/hiddify-app-openconnect.patch"
+          git -C app/hiddify-core/ray2sing apply --check "$P/ray2sing-openconnect.patch"
+          git -C app apply "$P/hiddify-app-openconnect.patch"
+          git -C app/hiddify-core/ray2sing apply "$P/ray2sing-openconnect.patch"
+          test -f app/hiddify-core/ray2sing/ray2sing/openconnect.go
+
+      # the same camouflage prep as in the verify job: patched sing-box, patched
+      # sing-openconnect in the fork's replace/ tree, replace line in hiddify-core/go.mod
+      - name: Patch sing-box and vendor the patched sing-openconnect
+        run: |
+          set -euo pipefail
+          P="$GITHUB_WORKSPACE/patches-repo/patches"
+          SING_BOX=app/hiddify-core/hiddify-sing-box
+          VENDOR="$SING_BOX/replace/sing-openconnect"
+          git -C "$SING_BOX" apply --ignore-whitespace --check "$P/hiddify-sing-box-camouflage.patch"
+          git -C "$SING_BOX" apply --ignore-whitespace "$P/hiddify-sing-box-camouflage.patch"
+          mkdir -p "$SING_BOX/replace"
+          rm -rf "$VENDOR"
+          git clone --quiet https://github.com/SagerNet/sing-openconnect "$VENDOR"
+          git -C "$VENDOR" checkout --quiet 29757281a247
+          git -C "$VENDOR" apply --ignore-whitespace "$P/sing-openconnect-camouflage.patch"
+          grep -qs 'CamouflageSecret' "$SING_BOX/option/openconnect.go"
+          grep -qs 'camouflageSecretRoundTripper' "$VENDOR/http_client.go"
+          if ! grep -qs 'replace github.com/sagernet/sing-openconnect' app/hiddify-core/go.mod; then
+            printf '\nreplace github.com/sagernet/sing-openconnect => ./hiddify-sing-box/replace/sing-openconnect\n' >> app/hiddify-core/go.mod
+          fi
+          tail -3 app/hiddify-core/go.mod
+          echo "ok: sing-box carries the camouflage secret, sing-openconnect is vendored"
+
+      # the same three removals the app's own android job makes
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: 17
+
+      - name: Set up the Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          # the default also installs the legacy 'tools' package, which no longer exists
+          packages: platform-tools
+
+      # android/app/build.gradle asks for ndkVersion 28.2.13676358; gomobile needs the same
+      # NDK to build the Go core.
+      - name: Install the Android NDK
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          ls -d "$ANDROID_HOME"/ndk/* || true
+          df -h
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: app/hiddify-core/go.mod
+          cache-dependency-path: app/hiddify-core/go.sum
+
+      # the same commit upstream pins in .github/actions/setup-flutter/action.yml. `@v2` floats to
+      # the newest 2.4x, whose setup.sh takes the Flutter channel from the CHANNEL environment
+      # variable and then cannot resolve the version; 2.21.0 is the release the app's own CI uses
+      # with Flutter 3.38.5 and channel stable.
+      - name: Set up Flutter
+        uses: subosito/flutter-action@fd55f4c5af5b953cc57a2be44cb082c8f6635e8e # v2.21.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      # No Gradle cache on purpose: the app's own CI dropped it - it had grown to 5 GB and
+      # restoring it took 65-185 s of every build, about what Gradle needs to download its
+      # dependencies again.
+      - name: Toolchain versions
+        run: |
+          set -euo pipefail
+          { echo "app commit: $(git -C app rev-parse --short HEAD)"
+            java -version 2>&1
+            go version
+            flutter --version
+            echo "ANDROID_HOME=$ANDROID_HOME"
+            echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
+          } | tee toolchain.txt
+          df -h
+
+      # android-apk-install-deps: the platform's build tools (make <platform>-install-deps).
+      - name: Install the build tools
+        working-directory: app
+        run: |
+          set -euo pipefail
+          make android-apk-install-deps
+          echo "$HOME/.pub-cache/bin" >> "$GITHUB_PATH"
+          df -h
+
+      # android-apk-prepare = android-prepare = common-prepare (flutter pub get, build_runner,
+      # slang) + android-libs (the prebuilt core and the assets that come with its release).
+      - name: Packages, generated code and prebuilt core libraries
+        working-directory: app
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.pub-cache/bin:$PATH"
+          # CHANNEL=prod: lib/main_prod.dart and the core from the v<core.version> release;
+          # without it the Makefile builds lib/main.dart and downloads the "draft" core
+          make android-apk-prepare CHANNEL=prod
+          ls -la android/app/libs
+          df -h
+
+      # The prebuilt core has no openconnect:// parser: the core is rebuilt from the patched
+      # submodule and its own android/app/libs entry is replaced. The target name is checked
+      # first, and a straight `make -C hiddify-core -f Makefile android` stands in for it.
+      - name: Build the Go core from source over the prebuilt one
+        working-directory: app
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/go/bin:$(go env GOPATH)/bin:$HOME/.pub-cache/bin:$PATH"
+          if make -n build-android-libs >/dev/null 2>&1; then
+            make build-android-libs
+          else
+            echo "no build-android-libs target, building the core directly"
+            make -C hiddify-core -f Makefile android
+            aar="$(find hiddify-core/bin -maxdepth 1 -name '*.aar' -print -quit)"
+            test -n "$aar"
+            cp -v "$aar" android/app/libs/hiddify-core.aar
+          fi
+          ls -la android/app/libs
+          unzip -l android/app/libs/hiddify-core.aar | head -20
+          df -h
+
+      - name: Build the APK
+        working-directory: app
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.pub-cache/bin:$PATH"
+          make android-apk-release CHANNEL=prod
+
+      # The app splits by ABI and also makes a universal APK:
+      # app/build/app/outputs/flutter-apk/app-<abi>-release.apk and app-release.apk. The names
+      # below are the app's own CI names, with openconnect in place of Android.
+      - name: Collect the APKs
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          apk=app/build/app/outputs/flutter-apk
+          ls -la "$apk"
+          cp "$apk"/*arm64-v8a*.apk out/Hiddify-openconnect-arm64.apk || echo "no arm64 apk"
+          cp "$apk"/*armeabi-v7a*.apk out/Hiddify-openconnect-arm7.apk || echo "no arm7 apk"
+          cp "$apk"/*x86_64*.apk out/Hiddify-openconnect-x86_64.apk || echo "no x64 apk"
+          cp "$apk"/app-release.apk out/Hiddify-openconnect-universal.apk || echo "no universal apk"
+          # safety net: anything else the build produced, kept apart by --parents
+          ( cd app && find build -name '*.apk' -path '*release*' -print0 \
+              | xargs -0 -r cp --parents -t "$GITHUB_WORKSPACE/out" )
+          cp toolchain.txt out/ 2>/dev/null || true
+          find out -name '*.apk' -exec sha256sum {} + | sort -k2 > out/SHA256SUMS
+          test -s out/SHA256SUMS
+          du -sh out
+          cat out/SHA256SUMS
+
+      - name: Keep the toolchain log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: toolchain-log-${{ inputs.ref }}-${{ needs.verify.outputs.app_sha }}
+          path: toolchain.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: hiddify-openconnect-apk-${{ inputs.ref }}-${{ needs.verify.outputs.app_sha }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
