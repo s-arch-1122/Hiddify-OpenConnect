@@ -102,11 +102,21 @@ jobs:
           git -C app/hiddify-core/ray2sing apply "$P/ray2sing-openconnect.patch"
           test -f app/hiddify-core/ray2sing/ray2sing/openconnect.go
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: app/hiddify-core/go.mod
+          cache-dependency-path: app/hiddify-core/go.sum
+
       # ocserv with "camouflage = true" accepts a client only at URLs that carry the secret
       # (https://host/?secret), while sing-openconnect rejects a server URL with a query string
       # ("server must not contain a query or fragment"). So sing-box is patched to carry the
-      # secret beside the server URL, and a patched copy of sing-openconnect, pinned to the very
-      # commit the fork already resolves to, is dropped into the fork's replace/ tree.
+      # secret beside the server URL, and a patched copy of sing-openconnect is dropped into the
+      # fork's replace/ tree.
+      #
+      # The source is the Go module cache, not a git clone: the commit the fork pins
+      # (29757281a247) exists in the repository but is not reachable from any branch, so
+      # "git clone && git checkout <sha>" fails with "pathspec did not match any file(s)".
+      # go list -m gives exactly the tree the build compiles, whatever version the fork resolves.
       #
       # The replace goes into hiddify-core/go.mod, not the fork's own go.mod: Go applies replace
       # directives of the main module only, and hiddify-core is the main module of every build
@@ -115,28 +125,42 @@ jobs:
         run: |
           set -euo pipefail
           P="$GITHUB_WORKSPACE/patches-repo/patches"
-          SING_BOX=app/hiddify-core/hiddify-sing-box
+          cd app/hiddify-core
+          SING_BOX=hiddify-sing-box
           VENDOR="$SING_BOX/replace/sing-openconnect"
           git -C "$SING_BOX" apply --ignore-whitespace --check "$P/hiddify-sing-box-camouflage.patch"
           git -C "$SING_BOX" apply --ignore-whitespace "$P/hiddify-sing-box-camouflage.patch"
-          mkdir -p "$SING_BOX/replace"
-          rm -rf "$VENDOR"
-          git clone --quiet https://github.com/SagerNet/sing-openconnect "$VENDOR"
-          git -C "$VENDOR" checkout --quiet 29757281a247
-          git -C "$VENDOR" apply --ignore-whitespace "$P/sing-openconnect-camouflage.patch"
-          grep -qs 'CamouflageSecret' "$SING_BOX/option/openconnect.go"
-          grep -qs 'camouflageSecretRoundTripper' "$VENDOR/http_client.go"
-          # idempotent: the step runs once per job, but never add the line twice
-          if ! grep -qs 'replace github.com/sagernet/sing-openconnect' app/hiddify-core/go.mod; then
-            printf '\nreplace github.com/sagernet/sing-openconnect => ./hiddify-sing-box/replace/sing-openconnect\n' >> app/hiddify-core/go.mod
+          grep -qs CamouflageSecret "$SING_BOX/option/openconnect.go" || {
+            echo "::error::the sing-box camouflage patch did not apply"; exit 1; }
+          go mod download github.com/sagernet/sing-openconnect
+          SOURCE="$(go list -m -f '{{.Dir}}' github.com/sagernet/sing-openconnect)"
+          if [ -z "$SOURCE" ] || [ ! -f "$SOURCE/go.mod" ]; then
+            echo "::error::cannot resolve sing-openconnect in the Go module cache"; exit 1
           fi
-          tail -3 app/hiddify-core/go.mod
+          echo "vendoring sing-openconnect from $SOURCE"
+          # the patch is applied in a scratch directory outside any git repository: inside the
+          # checkout "git apply" resolves paths against the enclosing repository, applies nothing
+          # and still exits 0, so a silently unpatched vendor tree could reach the build
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "$STAGE"' EXIT
+          cp -r "$SOURCE/." "$STAGE/"
+          chmod -R u+w "$STAGE"
+          ( cd "$STAGE"
+            git apply --ignore-whitespace --check "$P/sing-openconnect-camouflage.patch"
+            git apply --ignore-whitespace "$P/sing-openconnect-camouflage.patch" )
+          grep -qs camouflageSecretRoundTripper "$STAGE/http_client.go" || {
+            echo "::error::the sing-openconnect camouflage patch did not apply"; exit 1; }
+          rm -rf "$VENDOR"
+          mkdir -p "$(dirname "$VENDOR")"
+          cp -r "$STAGE" "$VENDOR"
+          if ! grep -qs "^module github.com/sagernet/sing-openconnect$" "$VENDOR/go.mod"; then
+            echo "::error::the copied directory is not the sing-openconnect module"; exit 1
+          fi
+          if ! grep -qs "replace github.com/sagernet/sing-openconnect" go.mod; then
+            printf '\nreplace github.com/sagernet/sing-openconnect => ./hiddify-sing-box/replace/sing-openconnect\n' >> go.mod
+          fi
+          tail -3 go.mod
           echo "ok: sing-box carries the camouflage secret, sing-openconnect is vendored"
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: app/hiddify-core/go.mod
-          cache-dependency-path: app/hiddify-core/go.sum
 
       # The patch needs the openconnect endpoint of sing-box. When the tag vendors an older
       # sing-box, fail here in minutes instead of after the whole Android build.
@@ -262,26 +286,6 @@ jobs:
 
       # the same camouflage prep as in the verify job: patched sing-box, patched
       # sing-openconnect in the fork's replace/ tree, replace line in hiddify-core/go.mod
-      - name: Patch sing-box and vendor the patched sing-openconnect
-        run: |
-          set -euo pipefail
-          P="$GITHUB_WORKSPACE/patches-repo/patches"
-          SING_BOX=app/hiddify-core/hiddify-sing-box
-          VENDOR="$SING_BOX/replace/sing-openconnect"
-          git -C "$SING_BOX" apply --ignore-whitespace --check "$P/hiddify-sing-box-camouflage.patch"
-          git -C "$SING_BOX" apply --ignore-whitespace "$P/hiddify-sing-box-camouflage.patch"
-          mkdir -p "$SING_BOX/replace"
-          rm -rf "$VENDOR"
-          git clone --quiet https://github.com/SagerNet/sing-openconnect "$VENDOR"
-          git -C "$VENDOR" checkout --quiet 29757281a247
-          git -C "$VENDOR" apply --ignore-whitespace "$P/sing-openconnect-camouflage.patch"
-          grep -qs 'CamouflageSecret' "$SING_BOX/option/openconnect.go"
-          grep -qs 'camouflageSecretRoundTripper' "$VENDOR/http_client.go"
-          if ! grep -qs 'replace github.com/sagernet/sing-openconnect' app/hiddify-core/go.mod; then
-            printf '\nreplace github.com/sagernet/sing-openconnect => ./hiddify-sing-box/replace/sing-openconnect\n' >> app/hiddify-core/go.mod
-          fi
-          tail -3 app/hiddify-core/go.mod
-          echo "ok: sing-box carries the camouflage secret, sing-openconnect is vendored"
 
       # the same three removals the app's own android job makes
       - name: Free disk space
@@ -316,6 +320,61 @@ jobs:
         with:
           go-version-file: app/hiddify-core/go.mod
           cache-dependency-path: app/hiddify-core/go.sum
+
+      # ocserv with "camouflage = true" accepts a client only at URLs that carry the secret
+      # (https://host/?secret), while sing-openconnect rejects a server URL with a query string
+      # ("server must not contain a query or fragment"). So sing-box is patched to carry the
+      # secret beside the server URL, and a patched copy of sing-openconnect is dropped into the
+      # fork's replace/ tree.
+      #
+      # The source is the Go module cache, not a git clone: the commit the fork pins
+      # (29757281a247) exists in the repository but is not reachable from any branch, so
+      # "git clone && git checkout <sha>" fails with "pathspec did not match any file(s)".
+      # go list -m gives exactly the tree the build compiles, whatever version the fork resolves.
+      #
+      # The replace goes into hiddify-core/go.mod, not the fork's own go.mod: Go applies replace
+      # directives of the main module only, and hiddify-core is the main module of every build
+      # here (gomobile, go build, go test) — same as its existing replace of sing-box itself.
+      - name: Patch sing-box and vendor the patched sing-openconnect
+        run: |
+          set -euo pipefail
+          P="$GITHUB_WORKSPACE/patches-repo/patches"
+          cd app/hiddify-core
+          SING_BOX=hiddify-sing-box
+          VENDOR="$SING_BOX/replace/sing-openconnect"
+          git -C "$SING_BOX" apply --ignore-whitespace --check "$P/hiddify-sing-box-camouflage.patch"
+          git -C "$SING_BOX" apply --ignore-whitespace "$P/hiddify-sing-box-camouflage.patch"
+          grep -qs CamouflageSecret "$SING_BOX/option/openconnect.go" || {
+            echo "::error::the sing-box camouflage patch did not apply"; exit 1; }
+          go mod download github.com/sagernet/sing-openconnect
+          SOURCE="$(go list -m -f '{{.Dir}}' github.com/sagernet/sing-openconnect)"
+          if [ -z "$SOURCE" ] || [ ! -f "$SOURCE/go.mod" ]; then
+            echo "::error::cannot resolve sing-openconnect in the Go module cache"; exit 1
+          fi
+          echo "vendoring sing-openconnect from $SOURCE"
+          # the patch is applied in a scratch directory outside any git repository: inside the
+          # checkout "git apply" resolves paths against the enclosing repository, applies nothing
+          # and still exits 0, so a silently unpatched vendor tree could reach the build
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "$STAGE"' EXIT
+          cp -r "$SOURCE/." "$STAGE/"
+          chmod -R u+w "$STAGE"
+          ( cd "$STAGE"
+            git apply --ignore-whitespace --check "$P/sing-openconnect-camouflage.patch"
+            git apply --ignore-whitespace "$P/sing-openconnect-camouflage.patch" )
+          grep -qs camouflageSecretRoundTripper "$STAGE/http_client.go" || {
+            echo "::error::the sing-openconnect camouflage patch did not apply"; exit 1; }
+          rm -rf "$VENDOR"
+          mkdir -p "$(dirname "$VENDOR")"
+          cp -r "$STAGE" "$VENDOR"
+          if ! grep -qs "^module github.com/sagernet/sing-openconnect$" "$VENDOR/go.mod"; then
+            echo "::error::the copied directory is not the sing-openconnect module"; exit 1
+          fi
+          if ! grep -qs "replace github.com/sagernet/sing-openconnect" go.mod; then
+            printf '\nreplace github.com/sagernet/sing-openconnect => ./hiddify-sing-box/replace/sing-openconnect\n' >> go.mod
+          fi
+          tail -3 go.mod
+          echo "ok: sing-box carries the camouflage secret, sing-openconnect is vendored"
 
       # the same commit upstream pins in .github/actions/setup-flutter/action.yml. `@v2` floats to
       # the newest 2.4x, whose setup.sh takes the Flutter channel from the CHANNEL environment
