@@ -47,7 +47,7 @@ fingerprint, no_udp, pfs, mtu, user_agent, os, hostname, ipv6_off, secret.
 секрет — так же, как он входит в URL сервера:
 
 ```
-openconnect://USER:ПАРОЛЬ@server.mooo.com:443?flavor=anyconnect&secret=СЕКРЕТ
+openconnect://USER:ПАРОЛЬ@server.com:443?flavor=anyconnect&secret=СЕКРЕТ
 openconnect://USER:ПАРОЛЬ@server.com:443?СЕКРЕТ          # как https://host/?СЕКРЕТ
 ```
 
