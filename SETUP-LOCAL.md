@@ -211,6 +211,7 @@ REF=v5.9.14 ./build-local.sh                 # другой тег
 | android-apk-install-deps | SDK-пакеты, gomobile, инструменты платформы | 5–15 мин |
 | android-apk-prepare | `pub get`, `build_runner`, `slang`, предсобранное ядро и ассеты | 10–20 мин |
 | Ядро из исходников | `build-android-libs` (или `make -C hiddify-core -f Makefile android`), подмена `android/app/libs/hiddify-core.aar` — с проверкой по sha256, что предсобранное ядро действительно заменено | 15–30 мин |
+| Иконка Eclipse | копирование `logo/android/mipmap-*` в `app/android/app/src/main/res` и проверка, что манифест ссылается на `@mipmap/ic_launcher` | секунды |
 | android-apk-release | Flutter-сборка APK, ABI-сплиты + universal | 15–25 мин |
 | Сбор артефактов | раскладка имён, `SHA256SUMS` | секунды |
 
@@ -290,6 +291,7 @@ openconnect://servadm:ПАРОЛЬ@servoc.mooo.com:443?СЕКРЕТ
 | `No version of NDK matched 28.2.13676358` | нет этой NDK | `sdkmanager "ndk;28.2.13676358"` |
 | `Could not read from remote repository` / `clone of 'ssh://git@github.com/…' failed` | `.gitmodules` у hiddify задаёт сабмодули по SSH, ключей GitHub на машине нет | в текущем `build-local.sh` это починено (анонимный HTTPS в два прохода); если ставите руками — команды из раздела «Без скрипта» |
 | `patch does not apply` / `patch failed` | не тот тег или сабмодули не на месте | `git -C .build/app status`, `git -C .build/app submodule update --init --recursive` |
+| `нет каталога logo/android с иконкой` | скрипт запускается не из папки кита, либо каталог `logo` не скопирован вместе с остальными файлами | запускать `./build-local.sh` из корня кита (там, где лежат `patches/` и `logo/`) |
 | `undefined: firstNonEmpty` | сабмодуль `ray2sing` на другой ревизии, патч лёг не туда | `git -C .build/app submodule update --init --recursive`, перезапуск |
 | `не удалось взять sing-openconnect из кэша модулей Go` | Go не смог скачать модуль (нет сети/прокси) | `export HTTPS_PROXY=...`, `cd .build/app/hiddify-core && go mod download github.com/sagernet/sing-openconnect`, перезапуск |
 | `патч sing-openconnect-camouflage не подходит к дереву из кэша` | форк стал резолвить другую версию библиотеки | `cd .build/app/hiddify-core && go list -m -f '{{.Dir}} {{.Version}}' github.com/sagernet/sing-openconnect`, пришлите вывод — пересоберу патч |

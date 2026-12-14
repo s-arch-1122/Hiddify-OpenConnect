@@ -93,17 +93,25 @@ say "Применение патчей"
 P="$HERE/patches"
 # каждый патч проверяется отдельно: прошлый прогон мог успеть применить только первый
 # (например, упав на вендоринге), и общий guard по одному патчу молча пропустил бы второй
-apply_once() { # $1 = репозиторий, $2 = файл патча
-  if git -C "$1" apply --reverse --check "$2" 2>/dev/null; then
+apply_once() { # $1 = репозиторий, $2 = файл патча, $3 = необязательный --directory
+  local dir="${3:-}"
+  if git -C "$1" apply $dir --reverse --check "$2" 2>/dev/null; then
     say "уже применён: $(basename "$2")"
     return 0
   fi
-  git -C "$1" apply --check "$2" || die "патч $(basename "$2") не подходит к дереву $1"
-  git -C "$1" apply "$2"
+  git -C "$1" apply $dir --check "$2" || die "патч $(basename "$2") не подходит к дереву $1"
+  git -C "$1" apply $dir "$2"
   say "применён: $(basename "$2")"
 }
 apply_once "$APP" "$P/hiddify-app-openconnect.patch"
 apply_once "$APP/hiddify-core/ray2sing" "$P/ray2sing-openconnect.patch"
+# пути в патче ядра начинаются с v2/, а не с hiddify-core/: дерево hiddify-core — корень модуля,
+# но лежит внутри репозитория app, поэтому путь к нему задаётся через --directory
+apply_once "$APP/hiddify-core" "$P/hiddify-core-ping-threshold.patch" --directory=hiddify-core
+grep -qs 'maxPing     = 180000' "$APP/hiddify-core/v2/hcore/connectivity.go" \
+  || die "патч порога задержки ядра не применился"
+grep -qs 'IdleTimeout:    badoption.Duration(time.Hour)' "$APP/hiddify-core/v2/config/builder.go" \
+  || die "патч таймаута простоя ядра не применился"
 test -f "$APP/hiddify-core/ray2sing/ray2sing/openconnect.go" \
   || die "после применения патчей нет ray2sing/openconnect.go"
 
@@ -257,6 +265,24 @@ say "Ядро из исходников поверх предсобранног�
   markers="$(unzip -p android/app/libs/hiddify-core.aar | strings | grep -c 'camouflage_secret' || true)"
   [ "${markers:-0}" -gt 0 ] \
     || say "ВНИМАНИЕ: в ядре нет camouflage_secret — секрет камуфляжа не дойдёт до сервера"
+)
+
+say "Иконка Eclipse"
+(
+  SRC="$HERE/logo/android"
+  DST="$APP/android/app/src/main/res"
+  [ -d "$SRC" ] || die "нет каталога logo/android с иконкой"
+  cp -a "$SRC"/. "$DST"/
+  for f in mipmap-anydpi-v26/ic_launcher.xml mipmap-anydpi-v26/ic_launcher_round.xml \
+           mipmap-xxxhdpi/ic_launcher.png mipmap-xxxhdpi/ic_launcher_foreground.png \
+           mipmap-xxxhdpi/ic_launcher_background.png; do
+    [ -s "$DST/$f" ] || die "$f не попал в android/app/src/main/res"
+  done
+  grep -qs '@mipmap/ic_launcher_background' "$DST/mipmap-anydpi-v26/ic_launcher.xml" \
+    || die "ic_launcher.xml — не адаптивная иконка Eclipse"
+  grep -qs 'android:icon="@mipmap/ic_launcher"' "$APP/android/app/src/main/AndroidManifest.xml" \
+    || die "в манифесте иконка приложения не @mipmap/ic_launcher"
+  say "иконки на месте: $(find "$DST" -name 'ic_launcher*' | wc -l) файлов"
 )
 
 say "Сборка APK"

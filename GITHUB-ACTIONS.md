@@ -52,8 +52,9 @@ gh repo create hiddify-openconnect-apk --public --source=. --push
 ### Путь «только браузер»
 
 `Add file` → `Upload files` → перетащите **содержимое** папки (`README.md`,
-`BUILD-REPORT.md`, `SETUP-LOCAL.md`, `build-local.sh`, папку `patches`) →
-`Commit changes`.
+`BUILD-REPORT.md`, `SETUP-LOCAL.md`, `build-local.sh`, папки `patches` и `logo`) →
+`Commit changes`. Папка `logo` нужна не для красоты: из неё сборка берёт иконку
+приложения (см. Шаг 3).
 
 **Подвох:** веб-загрузка часто теряет скрытые файлы и папки — а `.github` скрытая.
 Если после коммита в списке файлов нет `.github`, создайте файл вручную:
@@ -69,11 +70,23 @@ gh repo create hiddify-openconnect-apk --public --source=. --push
 .github/workflows/build-apk.yml
 patches/hiddify-app-openconnect.patch
 patches/ray2sing-openconnect.patch
+patches/hiddify-sing-box-camouflage.patch
+patches/sing-openconnect-camouflage.patch
+patches/hiddify-core-ping-threshold.patch
+logo/android/mipmap-anydpi-v26/ic_launcher.xml
+logo/android/mipmap-xxxhdpi/ic_launcher.png
 README.md
 BUILD-REPORT.md
 SETUP-LOCAL.md
 build-local.sh
 ```
+
+Каталог `logo` целиком (скрипты и превью) заливать не обязательно — сборке нужен только
+`logo/android`, но проще залить всё: тогда картинку можно перерисовать прямо в репозитории.
+
+Проверить одной ссылкой, что иконка на месте:
+`https://github.com/ВАШ_ЛОГИН/hiddify-openconnect-apk/blob/main/logo/android/mipmap-anydpi-v26/ic_launcher.xml`
+— должен открыться XML с тегом `<adaptive-icon>`.
 
 Быстрая проверка одной ссылкой — откройте
 `https://github.com/ВАШ_ЛОГИН/hiddify-openconnect-apk/blob/main/.github/workflows/build-apk.yml`
@@ -136,7 +149,8 @@ gh run watch
 `Install the build tools` (`make android-apk-install-deps`) →
 `Packages, generated code and prebuilt core libraries` (`make android-apk-prepare`)
 → `The patched profile parser passes its test` (Dart-тест патча) →
-`Build the Go core from source over the prebuilt one` → `Build the APK`
+`Build the Go core from source over the prebuilt one` →
+`The launcher icon is the Eclipse one` → `Build the APK`
 (`make android-apk-release`) → `Collect the APKs`.
 
 На что смотреть:
@@ -150,6 +164,11 @@ gh run watch
   (шаг падает с `the prebuilt core aar was not replaced`, если ядро осталось
   предсобранным — в нём нет `openconnect://`), плюс `ok: the core aar carries
   camouflage_secret (<N> occurrences)`;
+- `The launcher icon is the Eclipse one` — список скопированных файлов, начиная с
+  `res/mipmap-anydpi-v26/ic_launcher.xml`, и одна из двух строк: `ok: icon and roundIcon
+  both point at the new mipmaps` либо `::warning::the manifest has no android:roundIcon`
+  (это не ошибка: лаунчер возьмёт `ic_launcher`); после установки APK иконка на телефоне
+  должна быть тёмной с белой кнопкой и золотым свечением;
 - `Collect the APKs` — таблицу с контрольными суммами и строку `::error::expected
   exactly one *arm64-v8a*.apk`, если APK для телефона не собрался.
 
@@ -179,7 +198,11 @@ gh run watch
 | `release openconnect-v5.9.15 already exists` | релиз с таким тегом создан вручную | ничего делать не нужно: шаг загружает файлы в существующий релиз через `--clobber`; сообщение появляется только в старых копиях workflow |
 | `the prebuilt core aar was not replaced` | `android-apk-prepare` скачало предсобранное ядро, а пересборка его не заменила — в APK ушло бы ядро без `openconnect://` | шаг теперь падает именно на этом (в r13 и раньше сборка в такой ситуации оставалась зелёной); пришлите лог шага `Build the Go core from source over the prebuilt one` |
 | `::warning::camouflage_secret is not in the core aar` | ядро пересобралось, но в нём нет поля камуфляжа — патч sing-box не попал в сборку ядра | проверьте строки `CamouflageSecret` в логе шага вендоринга; если их нет — обновите файл workflow и запустите новый прогон |
-| шаг `Publish the APK as a Release` красный, но релиз на странице **есть**, в логе `cannot iterate over: string` (или `could not parse expression`) | поломанный `--jq` в старых копиях workflow (r13 и раньше): `join` получал строку вместо массива и падал уже **после** загрузки файлов | ничего не перезаливать: обновите `.github/workflows/build-apk.yml`, файлы релиза на месте; в актуальной версии выражение собирает массив |
+| шаг `Publish the APK as a Release` красный, но релиз на странице **есть**, в логе `cannot iterate over: string`, `could not parse expression` (r13 и раньше) или `Unknown JSON field: "prerelease"` (r14) | финальный информативный вывод падения `gh release view --jq` — он идёт **после** загрузки файлов и ничего не ломает; в r14 сломано было имя поля (`gh` называет его `isPrerelease`) | ничего не перезаливать: APK и `SHA256SUMS` уже в релизе; обновите `.github/workflows/build-apk.yml` (r15 и новее), если нужен зелёный прогон |
+| шаг `Patch sing-box and vendor the patched sing-openconnect` красный с `the core ping threshold patch did not apply` | патч ядра (r16) не лёг на исходники пинутого коммита: он применяется с `--directory=hiddify-core` из каталога `app`, потому что пути в нём начинаются с `v2/`, а `hiddify-core` лежит внутри репозитория `app` | обновите кит до текущей ревизии; сам патч трогает две строки — `maxPing` в `v2/hcore/connectivity.go` и `IdleTimeout` в `v2/config/builder.go` |
+| `the launcher icon step failed` / `logo/android is missing in the patches repository` | в репозитории нет каталога `logo` — его не залили (или залили не в корень) | положите `logo/android/` в корень репозитория рядом с `patches/`, закоммитьте и запустите **новый** Run workflow |
+| `::error::ic_launcher.xml is not the Eclipse adaptive icon` | в `res/mipmap-anydpi-v26/ic_launcher.xml` подменился файл — например, вы залили свою картинку не в `logo/android`, а прямо в `app`, и она осталась от прошлой сборки | проверьте, что в репозитории `logo/android/mipmap-anydpi-v26/ic_launcher.xml` содержит `@mipmap/ic_launcher_background`; сборка копирует именно этот файл |
+| иконка на телефоне осталась прежней | лаунчер закэшировал старую картинку, либо APK не переустанавливался | удалите приложение и поставьте APK заново; если не помогло — проверьте в логе шаг `The launcher icon is the Eclipse one` и строку `ok: icon and roundIcon …` |
 | `missing go.sum entry for module …` при сборке ядра | граф зависимостей изменился сильнее, чем ожидалось (новая версия зависимости из вендоренной библиотеки) | пришлите лог — добавлю версии в `go.sum` отдельным шагом |
 
 Пока `Verify` красный, `Build` **не начнётся** — это и есть смысл быстрого job-а.
