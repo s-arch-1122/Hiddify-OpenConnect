@@ -26,6 +26,13 @@ concurrency:
   group: hiddify-apk-${{ inputs.ref }}
   cancel-in-progress: false
 
+# права токена по умолчанию: только чтение. Build job явно просит запись — только ради
+# публикации релиза. Если сборка падает с "Resource not accessible by integration", значит
+# в настройках репозитория Settings → Actions → General → Workflow permissions стоит
+# "Read repository contents": workflow не может взять больше, чем разрешают настройки.
+permissions:
+  contents: read
+
 env:
   # CHANNEL is deliberately NOT set here. The app's Makefile uses it as a make variable
   # (prod → lib/main_prod.dart and the v<core.version> release of hiddify-core), and it is
@@ -47,10 +54,10 @@ jobs:
       app_sha: ${{ steps.sha.outputs.app_sha }}
     steps:
       # prints the revision of this file into the log, so a stale copy in the repository
-      # cannot be mistaken for a fresh one: the value must be r11
+      # cannot be mistaken for a fresh one: the value must be r14
       - name: Workflow revision
         # quoted: an unquoted YAML scalar cannot contain ": " (the colon in "camouflage: …")
-        run: 'echo "workflow revision r11 — camouflage secret injected in wrapHTTPTransport, so the XMLPOST carries it too"'
+        run: 'echo "workflow revision r14 — r13 plus: the release step survives its own output, the checksum file is portable, the prebuilt core aar must be replaced and the Dart parser test runs"'
 
       - name: Checkout the patches
         uses: actions/checkout@v6
@@ -80,8 +87,10 @@ jobs:
             echo "::error::ref is empty — put the upstream tag to build, for example v5.9.15"
             exit 1
           fi
-          if git ls-remote --exit-code https://github.com/hiddify/hiddify-app "refs/tags/${REF}" >/dev/null 2>&1 \
-             || git ls-remote --exit-code https://github.com/hiddify/hiddify-app "refs/heads/${REF}" >/dev/null 2>&1; then
+          # git ls-remote reads its argument as a pattern, so a "ref=v5.9.*" passes a refs/tags
+          # check and then fails inside actions/checkout; whole lines are compared instead
+          listing="$(git ls-remote --tags --heads https://github.com/hiddify/hiddify-app | awk '{print $2}')"
+          if grep -Fxq -e "refs/tags/${REF}" -e "refs/heads/${REF}" <<< "$listing"; then
             echo "ok: ${REF} exists in hiddify/hiddify-app"
           else
             echo "::error::'${REF}' is not a tag of hiddify/hiddify-app. The ref is the upstream version to build (v5.9.15), not a branch of your own repository — your patches are already used from there"
@@ -157,7 +166,9 @@ jobs:
           grep -qs CamouflageSecret "$SING_BOX/option/openconnect.go" || {
             echo "::error::the sing-box camouflage patch did not apply"; exit 1; }
           go mod download github.com/sagernet/sing-openconnect
-          SOURCE="$(go list -m -f '{{.Dir}}' github.com/sagernet/sing-openconnect)"
+          # "|| true": under set -e a failing command substitution aborts the step right here,
+          # with go's own message instead of the check below
+          SOURCE="$(go list -m -f '{{.Dir}}' github.com/sagernet/sing-openconnect 2>/dev/null || true)"
           if [ -z "$SOURCE" ] || [ ! -f "$SOURCE/go.mod" ]; then
             echo "::error::cannot resolve sing-openconnect in the Go module cache"; exit 1
           fi
@@ -257,13 +268,14 @@ jobs:
           go build github.com/sagernet/sing-box/protocol/openconnect
           echo "ok: sing-box protocol/openconnect and the vendored sing-openconnect compile"
 
-      # Diagnostic, never blocks the build. -checklinkname=0 mirrors the core's own LDFLAGS in
-      # hiddify-core/Makefile ("-w -s -checklinkname=0 …"), which the android target passes to
-      # gomobile: the vendored sing-box links against runtime/pprof internals
-      # (experimental/libbox/internal/oomprofile), and a test binary without that flag is rejected
-      # with "invalid reference to runtime/pprof.parseProcSelfMaps". The flag fixes the linking, so
-      # the tests really run, and they are a gate now: they check the converter's own logic
-      # (a bare flag such as "?no_udp" used to be read as false, and only the test noticed).
+      # The gate for the converter: it checks the link parsing itself (the camouflage secret, the
+      # switches, the errors) and the steps above only check that the patched code compiles.
+      # -checklinkname=0 mirrors the core's own LDFLAGS in hiddify-core/Makefile
+      # ("-w -s -checklinkname=0 …"), which the android target passes to gomobile: the vendored
+      # sing-box links against runtime/pprof internals (experimental/libbox/internal/oomprofile),
+      # and a test binary without that flag is rejected with "invalid reference to
+      # runtime/pprof.parseProcSelfMaps". A failing test stops the run: a bare flag such as
+      # "?no_udp" once was read as false, and only the test noticed.
       - name: The patched converter passes its tests
         run: |
           set -euo pipefail
@@ -276,6 +288,8 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    permissions:
+      contents: write   # нужно ровно для одного шага — создать релиз с APK
     steps:
       - name: Checkout the patches
         uses: actions/checkout@v6
@@ -297,8 +311,10 @@ jobs:
             echo "::error::ref is empty — put the upstream tag to build, for example v5.9.15"
             exit 1
           fi
-          if git ls-remote --exit-code https://github.com/hiddify/hiddify-app "refs/tags/${REF}" >/dev/null 2>&1 \
-             || git ls-remote --exit-code https://github.com/hiddify/hiddify-app "refs/heads/${REF}" >/dev/null 2>&1; then
+          # git ls-remote reads its argument as a pattern, so a "ref=v5.9.*" passes a refs/tags
+          # check and then fails inside actions/checkout; whole lines are compared instead
+          listing="$(git ls-remote --tags --heads https://github.com/hiddify/hiddify-app | awk '{print $2}')"
+          if grep -Fxq -e "refs/tags/${REF}" -e "refs/heads/${REF}" <<< "$listing"; then
             echo "ok: ${REF} exists in hiddify/hiddify-app"
           else
             echo "::error::'${REF}' is not a tag of hiddify/hiddify-app. The ref is the upstream version to build (v5.9.15), not a branch of your own repository — your patches are already used from there"
@@ -400,7 +416,9 @@ jobs:
           grep -qs CamouflageSecret "$SING_BOX/option/openconnect.go" || {
             echo "::error::the sing-box camouflage patch did not apply"; exit 1; }
           go mod download github.com/sagernet/sing-openconnect
-          SOURCE="$(go list -m -f '{{.Dir}}' github.com/sagernet/sing-openconnect)"
+          # "|| true": under set -e a failing command substitution aborts the step right here,
+          # with go's own message instead of the check below
+          SOURCE="$(go list -m -f '{{.Dir}}' github.com/sagernet/sing-openconnect 2>/dev/null || true)"
           if [ -z "$SOURCE" ] || [ ! -f "$SOURCE/go.mod" ]; then
             echo "::error::cannot resolve sing-openconnect in the Go module cache"; exit 1
           fi
@@ -481,25 +499,58 @@ jobs:
           ls -la android/app/libs
           df -h
 
+      # The patch also touches the Dart parser and brings a test for it. The Go tests run in the
+      # verify job; this one needs Flutter and the generated code, so it runs here. Only the added
+      # test is run: the rest of that file is the app's own business.
+      - name: The patched profile parser passes its test
+        working-directory: app
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.pub-cache/bin:$PATH"
+          flutter test test/features/profile/data/profile_parser_test.dart \
+            --plain-name 'an OpenConnect link'
+
       # The prebuilt core has no openconnect:// parser: the core is rebuilt from the patched
-      # submodule and its own android/app/libs entry is replaced. The target name is checked
-      # first, and a straight `make -C hiddify-core -f Makefile android` stands in for it.
+      # submodule and its own android/app/libs entry is replaced. The hash of the aar before and
+      # after is compared, so a build that quietly kept the prebuilt core cannot stay green.
       - name: Build the Go core from source over the prebuilt one
         working-directory: app
         run: |
           set -euo pipefail
           export PATH="$HOME/go/bin:$(go env GOPATH)/bin:$HOME/.pub-cache/bin:$PATH"
-          if make -n build-android-libs >/dev/null 2>&1; then
+          test -f android/app/libs/hiddify-core.aar
+          before="$(sha256sum android/app/libs/hiddify-core.aar | cut -d' ' -f1)"
+          echo "prebuilt core aar: $before"
+          # "make -qp" lists the targets without running anything; "make -n" also runs the lines
+          # that hold a recursive $(MAKE) and reports their failure. The database goes through a
+          # variable: "make -qp | grep -q" would kill make with SIGPIPE and trip pipefail
+          make_db="$(make -qp 2>/dev/null || true)"
+          if grep -q '^build-android-libs:' <<< "$make_db"; then
             make build-android-libs
           else
             echo "no build-android-libs target, building the core directly"
             make -C hiddify-core -f Makefile android
-            aar="$(find hiddify-core/bin -maxdepth 1 -name '*.aar' -print -quit)"
-            test -n "$aar"
+            aar="$(find hiddify-core/bin -maxdepth 1 -name '*.aar' -printf '%T@ %p\n' 2>/dev/null \
+              | sort -n | tail -1 | cut -d' ' -f2- || true)"
+            test -n "$aar" || { echo "::error::the core built, but no .aar is in hiddify-core/bin"; exit 1; }
             cp -v "$aar" android/app/libs/hiddify-core.aar
           fi
+          after="$(sha256sum android/app/libs/hiddify-core.aar | cut -d' ' -f1)"
+          echo "packaged core aar: $after"
+          if [ "$before" = "$after" ]; then
+            echo "::error::android/app/libs/hiddify-core.aar was not replaced — the APK would carry the prebuilt core without openconnect://"
+            exit 1
+          fi
           ls -la android/app/libs
-          unzip -l android/app/libs/hiddify-core.aar | head -20
+          unzip -l android/app/libs/hiddify-core.aar | sed -n '1,20p'
+          # the parser is Go code inside the aar: its option name is the cheapest marker that the
+          # patched core, not only a rebuilt one, is in the file
+          markers="$(unzip -p android/app/libs/hiddify-core.aar | strings | grep -c 'camouflage_secret' || true)"
+          if [ "${markers:-0}" -gt 0 ]; then
+            echo "ok: the core aar carries camouflage_secret ($markers occurrences)"
+          else
+            echo "::warning::camouflage_secret is not in the core aar — the camouflage secret would not reach the server"
+          fi
           df -h
 
       - name: Build the APK
@@ -518,16 +569,34 @@ jobs:
           mkdir -p out
           apk=app/build/app/outputs/flutter-apk
           ls -la "$apk"
-          cp "$apk"/*arm64-v8a*.apk out/Hiddify-openconnect-arm64.apk || echo "no arm64 apk"
-          cp "$apk"/*armeabi-v7a*.apk out/Hiddify-openconnect-arm7.apk || echo "no arm7 apk"
-          cp "$apk"/*x86_64*.apk out/Hiddify-openconnect-x86_64.apk || echo "no x64 apk"
-          cp "$apk"/app-release.apk out/Hiddify-openconnect-universal.apk || echo "no universal apk"
+          # one file per ABI or a loud error: "cp glob target" with two matches fails, and a bare
+          # "|| echo" turned that into a green run with no APK under the expected name
+          copy_one() { # $1 = pattern under flutter-apk, $2 = name suffix, $3 = yes if it must exist
+            local hits=() f
+            for f in "$apk"/$1; do
+              if [ -f "$f" ]; then hits+=( "$f" ); fi
+            done
+            if [ "${#hits[@]}" -eq 1 ]; then
+              cp -v "${hits[0]}" "out/Hiddify-openconnect-$2.apk"
+            elif [ "$3" = yes ]; then
+              echo "::error::expected exactly one $1 in $apk, found ${#hits[@]} — the APK for the phone was not built"
+              exit 1
+            else
+              echo "no $2 apk (found ${#hits[@]}), keeping on"
+            fi
+          }
+          copy_one '*arm64-v8a*.apk' arm64 yes
+          copy_one '*armeabi-v7a*.apk' arm7 no
+          copy_one '*x86_64*.apk' x86_64 no
+          copy_one 'app-release.apk' universal no
           # safety net: anything else the build produced, kept apart by --parents
           ( cd app && find build -name '*.apk' -path '*release*' -print0 \
               | xargs -0 -r cp --parents -t "$GITHUB_WORKSPACE/out" )
           cp toolchain.txt out/ 2>/dev/null || true
-          find out -name '*.apk' -exec sha256sum {} + | sort -k2 > out/SHA256SUMS
-          test -s out/SHA256SUMS
+          # bare file names: the APKs and this file land in one directory after a download, and
+          # "sha256sum -c SHA256SUMS" has to work there, without an out/ prefix
+          ( cd out && sha256sum *.apk > SHA256SUMS )
+          test -s out/SHA256SUMS || { echo "::error::no apk in out/ — nothing to check"; exit 1; }
           du -sh out
           cat out/SHA256SUMS
 
@@ -546,3 +615,36 @@ jobs:
           path: out/
           if-no-files-found: error
           retention-days: 14
+
+      # Артефакт прогонa живёт retention-days и не имеет постоянной ссылки; файл релиза
+      # живёт постоянно и скачивается по прямой ссылке — это то, что ставят на телефон.
+      - name: Publish the APK as a Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # the ref reaches the shell through the environment, not through the template: a quote
+          # or a "$(" inside the value would otherwise become part of the script
+          REF: ${{ inputs.ref }}
+          TAG: openconnect-${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          ls -l out
+          if ! ls out/*.apk >/dev/null 2>&1; then
+            echo "::error::no apk in out/ — публикация не нужна, сборка всё равно упадёт"; exit 1; fi
+          notes="Hiddify ${REF} с поддержкой openconnect://: патченный ray2sing, sing-box и sing-openconnect (камуфляж ocserv). Подпись debug-ключом, пакет app.hiddify.com, conflicts с официальным Hiddify."
+          # повторный прогон не создаёт второй релиз, а заменяет файлы в существующем; заодно
+          # не нужен отдельный "gh release view": его сетевой сбой уводил бы в ветку create
+          if gh release upload "$TAG" out/*.apk out/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"; then
+            echo "release $TAG уже был — файлы заменены"
+          else
+            gh release create "$TAG" out/*.apk out/SHA256SUMS \
+              --title "Hiddify ${REF} + OpenConnect" \
+              --notes "$notes" \
+              --prerelease --target "$GITHUB_SHA" \
+              --repo "$GITHUB_REPOSITORY"
+          fi
+          # jq: "join" needs an array, so the tag line and the asset urls are joined as one list —
+          # the old expression fed it strings and failed the step after a successful upload
+          echo "ссылки на файлы релиза:"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,prerelease,assets \
+            --jq '(["\(.tagName) prerelease=\(.prerelease)"] + [.assets[].url]) | join("\n")'
