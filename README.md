@@ -52,8 +52,9 @@ fingerprint, no_udp, pfs, mtu, user_agent, os, hostname, ipv6_off, secret.
 секрет — так же, как он входит в URL сервера:
 
 ```
-openconnect://servadm:ПАРОЛЬ@servoc.mooo.com:443?flavor=anyconnect&secret=СЕКРЕТ
-openconnect://servadm:ПАРОЛЬ@servoc.mooo.com:443?СЕКРЕТ          # как https://host/?СЕКРЕТ
+openconnect://ПОЛЬЗОВАТЕЛЬ:ПАРОЛЬ@server.com:443?flavor=anyconnect&secret=СЕКРЕТ
+openconnect://ПОЛЬЗОВАТЕЛЬ:ПАРОЛЬ@server.com:443?secret=12345678&insecure=1 # insecure=1 - разрешены ненадёжные сервера
+openconnect://ПОЛЬЗОВАТЕЛЬ:ПАРОЛЬ@server.com:443?СЕКРЕТ          # как https://host/?СЕКРЕТ
 ```
 
 Голый ключ в query (`?...&СЕКРЕТ`) распознаётся как секрет, только если это не имя
