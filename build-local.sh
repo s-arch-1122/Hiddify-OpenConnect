@@ -105,9 +105,10 @@ apply_once() { # $1 = репозиторий, $2 = файл патча, $3 = н�
 }
 apply_once "$APP" "$P/hiddify-app-openconnect.patch"
 apply_once "$APP/hiddify-core/ray2sing" "$P/ray2sing-openconnect.patch"
-# пути в патче ядра начинаются с v2/, а не с hiddify-core/: дерево hiddify-core — корень модуля,
-# но лежит внутри репозитория app, поэтому путь к нему задаётся через --directory
-apply_once "$APP/hiddify-core" "$P/hiddify-core-ping-threshold.patch" --directory=hiddify-core
+# пути в патче ядра начинаются с hiddify-core/v2/, то есть с корня репозитория app: патч
+# накладывается из самого app без --directory. Вариант "из hiddify-core с --directory=hiddify-core"
+# git склеивает в app/hiddify-core/hiddify-core/v2/hcore/connectivity.go — "No such file or directory"
+apply_once "$APP" "$P/hiddify-core-ping-threshold.patch"
 grep -qs 'maxPing     = 180000' "$APP/hiddify-core/v2/hcore/connectivity.go" \
   || die "патч порога задержки ядра не применился"
 grep -qs 'IdleTimeout:    badoption.Duration(time.Hour)' "$APP/hiddify-core/v2/config/builder.go" \
