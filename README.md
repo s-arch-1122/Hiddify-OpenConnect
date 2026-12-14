@@ -1,4 +1,4 @@
-# Hiddify v5.9.15 с поддержкой OpenConnect
+# Hiddify OpenConnect 1.2
 
 ## Что это за приложение
 
