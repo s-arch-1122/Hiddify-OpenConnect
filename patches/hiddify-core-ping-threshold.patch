@@ -1,7 +1,7 @@
-diff --git a/v2/hcore/connectivity.go b/v2/hcore/connectivity.go
---- a/v2/hcore/connectivity.go
-+++ b/v2/hcore/connectivity.go
-@@ -1,7 +1,9 @@
+diff --git a/hiddify-core/v2/hcore/connectivity.go b/hiddify-core/v2/hcore/connectivity.go
+--- a/hiddify-core/v2/hcore/connectivity.go
++++ b/hiddify-core/v2/hcore/connectivity.go
+@@ -1,6 +1,8 @@
  // maxPing is the first delay that is no ping: a real delay is 0 < delay < maxPing, a test that
  // timed out is maxPing or more.
  const (
@@ -11,17 +11,17 @@ diff --git a/v2/hcore/connectivity.go b/v2/hcore/connectivity.go
 +	maxPing     = 180000
  	pingStep    = 500
  	pingTimeout = 3 * time.Second
- )
-diff --git a/v2/config/builder.go b/v2/config/builder.go
---- a/v2/config/builder.go
-+++ b/v2/config/builder.go
+)
+diff --git a/hiddify-core/v2/config/builder.go b/hiddify-core/v2/config/builder.go
+--- a/hiddify-core/v2/config/builder.go
++++ b/hiddify-core/v2/config/builder.go
 @@ -1,7 +1,8 @@
- 				MeasureJitter:  measuresJitter(hopt.DefaultProxy),
- 				Interval:       badoption.Duration(hopt.URLTestInterval.Duration()),
- 				DebounceWindow: badoption.Duration(time.Millisecond * 500),
--				IdleTimeout:    badoption.Duration(hopt.URLTestInterval.Duration().Nanoseconds() * 3),
-+				// keep testing while the app is open: the status is read from these results
-+				IdleTimeout:    badoption.Duration(time.Hour),
- 			},
- 		}
+ 			MeasureJitter:  measuresJitter(hopt.DefaultProxy),
+ 			Interval:       badoption.Duration(hopt.URLTestInterval.Duration()),
+ 			DebounceWindow: badoption.Duration(time.Millisecond * 500),
+-			IdleTimeout:    badoption.Duration(hopt.URLTestInterval.Duration().Nanoseconds() * 3),
++			// keep testing while the app is open: the status is read from these results
++			IdleTimeout:    badoption.Duration(time.Hour),
+ 		},
  	}
+ }
