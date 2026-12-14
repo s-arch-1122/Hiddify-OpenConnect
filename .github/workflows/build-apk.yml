@@ -54,10 +54,10 @@ jobs:
       app_sha: ${{ steps.sha.outputs.app_sha }}
     steps:
       # prints the revision of this file into the log, so a stale copy in the repository
-      # cannot be mistaken for a fresh one: the value must be r21
+      # cannot be mistaken for a fresh one: the value must be r22
       - name: Workflow revision
         # quoted: an unquoted YAML scalar cannot contain ": " (the colon in "camouflage: …")
-        run: 'echo "workflow revision r21 — r20 plus: the maxPing hunk is context-free and applied with --unidiff-zero, so no neighbouring comment can break it"'
+        run: 'echo "workflow revision r22 — r21 plus: the Flutter .webp launcher icons are removed before the Eclipse mipmaps are copied, so aapt2 sees no duplicate resources"'
 
       - name: Checkout the patches
         uses: actions/checkout@v6
@@ -601,8 +601,12 @@ jobs:
 
       # Иконка Eclipse из каталога logo/android того же репозитория. Копирование, а не патч:
       # картинка в patches/ весит столько же и «не применилась» на двоичном файле молчит.
-      # Строки манифеста проверяются грепом — резервная иконка Flutter и mipmap-каталоги с
-      # теми же именами уже есть в исходниках, поэтому копия без проверки выглядела бы успешной.
+      #
+      # Одинаковое имя файла в одном каталоге ресурсов — это ДВА ресурса с одним id, и aapt2
+      # падает с "Duplicate resources". Исходники Flutter держат иконки в .webp
+      # (ic_launcher.webp, ic_launcher_round.webp) в тех же mipmap-каталогах, поэтому старые
+      # .webp удаляются до копирования: r21 оставила их рядом с нашими .png и сборка APK
+      # упала через пять минут на assembleRelease.
       - name: The launcher icon is the Eclipse one
         working-directory: app
         run: |
@@ -610,7 +614,13 @@ jobs:
           SRC="$GITHUB_WORKSPACE/patches-repo/logo/android"
           DST=android/app/src/main/res
           test -d "$SRC" || { echo "::error::logo/android is missing in the patches repository"; exit 1; }
-          # те же имена, что у Flutter: старый файл перезапишется, новый каталог добавится
+          # старые иконки Flutter в .webp и в других каталогах: имя то же, формат другой, и aapt2
+          # видит два ресурса с одним именем
+          echo "before:"; find "$DST" -name 'ic_launcher*' | sort
+          find "$DST" -name 'ic_launcher*.webp' -delete
+          find "$DST" -name 'ic_launcher*.png' -delete
+          # у Flutter есть и drawable-вариант резервной иконки — он тоже даёт второй ic_launcher
+          find "$DST" -name 'ic_launcher*' -path '*/drawable*' -delete
           cp -a "$SRC"/. "$DST"/
           for f in mipmap-anydpi-v26/ic_launcher.xml mipmap-anydpi-v26/ic_launcher_round.xml \
                    mipmap-xxxhdpi/ic_launcher.png mipmap-xxxhdpi/ic_launcher_foreground.png \
@@ -627,7 +637,15 @@ jobs:
           else
             echo "::warning::the manifest has no android:roundIcon — launchers that ask for a round icon fall back to ic_launcher"
           fi
-          find "$DST" -name 'ic_launcher*' | sort
+          echo "after:"; find "$DST" -name 'ic_launcher*' | sort
+          # aapt2 считает дублем два РАЗНЫХ файла с одним именем в ОДНОМ каталоге (hdpi рядом с
+          # hdpi). Одно имя в разных каталогах — это как раз норма: разрешение экрана. Поэтому
+          # ключ — "каталог/имя без расширения", а .webp и .png одного имени ловятся в одном каталоге
+          dup="$(find "$DST" -name 'ic_launcher*' | sed 's|\.[^.]*$||' | sort | uniq -d)"
+          if [ -n "$dup" ]; then
+            echo "::error::duplicate launcher resources, aapt2 will reject the build: $dup"; exit 1
+          fi
+          echo "ok: no duplicate launcher resource names"
 
       - name: Build the APK
         working-directory: app
