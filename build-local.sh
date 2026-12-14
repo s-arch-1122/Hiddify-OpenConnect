@@ -99,8 +99,8 @@ apply_once() { # $1 = репозиторий, $2 = файл патча, $3 = н�
     say "уже применён: $(basename "$2")"
     return 0
   fi
-  git -C "$1" apply $dir --check "$2" || die "патч $(basename "$2") не подходит к дереву $1"
-  git -C "$1" apply $dir "$2"
+  git -C "$1" apply $dir ${APPLY_FLAGS:-} --check "$2" || die "патч $(basename "$2") не подходит к дереву $1"
+  git -C "$1" apply $dir ${APPLY_FLAGS:-} "$2"
   say "применён: $(basename "$2")"
 }
 apply_once "$APP" "$P/hiddify-app-openconnect.patch"
@@ -108,7 +108,7 @@ apply_once "$APP/hiddify-core/ray2sing" "$P/ray2sing-openconnect.patch"
 # пути в патче ядра начинаются с hiddify-core/v2/, то есть с корня репозитория app: патч
 # накладывается из самого app без --directory. Вариант "из hiddify-core с --directory=hiddify-core"
 # git склеивает в app/hiddify-core/hiddify-core/v2/hcore/connectivity.go — "No such file or directory"
-apply_once "$APP" "$P/hiddify-core-ping-threshold.patch"
+APPLY_FLAGS=--unidiff-zero apply_once "$APP" "$P/hiddify-core-ping-threshold.patch"
 grep -qs 'maxPing     = 180000' "$APP/hiddify-core/v2/hcore/connectivity.go" \
   || die "патч порога задержки ядра не применился"
 grep -qs 'IdleTimeout:    badoption.Duration(time.Hour)' "$APP/hiddify-core/v2/config/builder.go" \
