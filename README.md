@@ -1,4 +1,4 @@
-# Hiddify v5.9.15 + OpenConnect: сборка APK
+# Hiddify-OpenConnect 1.2
 
 Перед запуском стоит прочитать `BUILD-REPORT.md`: там список мест, где патчи и
 сборка могут разойтись с тегом (в первую очередь — есть ли openconnect в
