@@ -26,7 +26,7 @@ diff --git a/ray2sing/h_openconnect_test.go b/ray2sing/h_openconnect_test.go
 new file mode 100644
 --- /dev/null
 +++ b/ray2sing/h_openconnect_test.go
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,100 @@
 +package ray2sing
 +
 +import (
@@ -89,6 +89,8 @@ new file mode 100644
 +	require.Error(t, err, "unknown flavor")
 +	_, err = OpenConnectSingbox("openconnect://vpn.example.com?mtu=big")
 +	require.Error(t, err, "bad mtu")
++	_, err = OpenConnectSingbox("openconnect://user:pass@https://vpn.example.com:443?secret=abc")
++	require.Error(t, err, "the scheme written twice: the host would become the word https")
 +}
 +
 +func TestOpenConnectInConfig(t *testing.T) {
@@ -105,17 +107,17 @@ new file mode 100644
 +}
 +
 +func TestOpenConnectCamouflageSecret(t *testing.T) {
-+	endpoint, err := OpenConnectSingbox("openconnect://servadm:p%40ss@servoc.mooo.com:443?flavor=anyconnect&secret=mysecretZOV#ocserv")
++	endpoint, err := OpenConnectSingbox("openconnect://servadm:p%40ss@servoc.mooo.com:443?flavor=anyconnect&secret=s3cret-demo#ocserv")
 +	require.NoError(t, err)
 +	opts := hOpenConnect(t, endpoint)
-+	require.Equal(t, "mysecretZOV", opts.CamouflageSecret)
++	require.Equal(t, "s3cret-demo", opts.CamouflageSecret)
 +	require.Equal(t, "https://servoc.mooo.com:443", opts.Server, "the secret is not part of the server URL")
 +	require.Equal(t, "anyconnect", opts.Flavor)
 +
 +	// the ocserv URL form: a bare key in the query is the secret
-+	endpoint, err = OpenConnectSingbox("openconnect://servoc.mooo.com/?mysecretZOV")
++	endpoint, err = OpenConnectSingbox("openconnect://servoc.mooo.com/?s3cret-demo")
 +	require.NoError(t, err)
-+	require.Equal(t, "mysecretZOV", hOpenConnect(t, endpoint).CamouflageSecret)
++	require.Equal(t, "s3cret-demo", hOpenConnect(t, endpoint).CamouflageSecret)
 +
 +	// a known bare flag is not the secret
 +	endpoint, err = OpenConnectSingbox("openconnect://servoc.mooo.com?no_udp&pfs")
@@ -129,7 +131,7 @@ diff --git a/ray2sing/openconnect.go b/ray2sing/openconnect.go
 new file mode 100644
 --- /dev/null
 +++ b/ray2sing/openconnect.go
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,176 @@
 +package ray2sing
 +
 +import (
@@ -206,6 +208,13 @@ new file mode 100644
 +	}
 +	if u.Hostname() == "" {
 +		return nil, fmt.Errorf("openconnect link: no server")
++	}
++
++	// a recurring typo: openconnect://user:password@https://host:443 — the scheme belongs to
++	// the link itself, written twice it turns the word "https" into the server name and the
++	// endpoint quietly points at a host that cannot exist
++	if host := strings.ToLower(u.Hostname()); host == "http" || host == "https" || strings.HasPrefix(u.Path, "//") {
++		return nil, fmt.Errorf("openconnect link: the address must be host:port without a scheme — openconnect://user:password@example.com:443, not openconnect://user:password@https://example.com:443")
 +	}
 +	query := u.Query()
 +
@@ -299,3 +308,4 @@ new file mode 100644
 +	}
 +	return false
 +}
+
