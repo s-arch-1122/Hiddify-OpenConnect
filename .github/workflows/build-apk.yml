@@ -54,10 +54,10 @@ jobs:
       app_sha: ${{ steps.sha.outputs.app_sha }}
     steps:
       # prints the revision of this file into the log, so a stale copy in the repository
-      # cannot be mistaken for a fresh one: the value must be r17
+      # cannot be mistaken for a fresh one: the value must be r18
       - name: Workflow revision
         # quoted: an unquoted YAML scalar cannot contain ": " (the colon in "camouflage: …")
-        run: 'echo "workflow revision r17 — r16 plus: the Eclipse launcher icon (adaptive mipmaps from logo/android)"'
+        run: 'echo "workflow revision r18 — r17 plus: the core patch is applied on its real paths (the r17 step died on app/hiddify-core/hiddify-core/...)"'
 
       - name: Checkout the patches
         uses: actions/checkout@v6
@@ -190,16 +190,20 @@ jobs:
           if grep -qs 'camouflageSecretRoundTripper' "$STAGE/http_client.go"; then
             echo "::error::the old patch variant (client-level) is in effect, the XMLPOST would go out without the secret"; exit 1; fi
           # the core's connectivity rule: a slow ocserv handshake is not a dead proxy, and the
-          # pings keep running on a tunnel that is open but idle, so the status stays honest
+          # pings keep running on a tunnel that is open but idle, so the status stays honest.
           #
-          # applied from this directory, not from app/hiddify-core: the sources live in the same
-          # git repository as the app, and "git apply" inside a subdirectory resolves the paths in
-          # the patch against that subdirectory and applies nothing while still exiting 0
-          git apply --check --directory=hiddify-core "$P/hiddify-core-ping-threshold.patch"
-          git apply --directory=hiddify-core "$P/hiddify-core-ping-threshold.patch"
-          grep -qs 'maxPing     = 180000' hiddify-core/v2/hcore/connectivity.go || {
+          # The patch header starts at the repository root (b/hiddify-core/v2/hcore/...), so it
+          # is applied from app/ as it is, with no --directory. r17 applied it from this very
+          # directory (app/hiddify-core) with --directory=hiddify-core: git joined the two
+          # prefixes, looked for app/hiddify-core/hiddify-core/v2/hcore/connectivity.go and the
+          # step died with "No such file or directory". A bare "git apply" also has no
+          # "not found" state of its own — the marker greps below are what make a silent no-op
+          # impossible.
+          git -C .. apply --check "$P/hiddify-core-ping-threshold.patch"
+          git -C .. apply "$P/hiddify-core-ping-threshold.patch"
+          grep -qs 'maxPing     = 180000' v2/hcore/connectivity.go || {
             echo "::error::the core ping threshold patch did not apply"; exit 1; }
-          grep -qs 'IdleTimeout:    badoption.Duration(time.Hour)' hiddify-core/v2/config/builder.go || {
+          grep -qs 'IdleTimeout:    badoption.Duration(time.Hour)' v2/config/builder.go || {
             echo "::error::the core idle timeout patch did not apply"; exit 1; }
           rm -rf "$VENDOR"
           mkdir -p "$(dirname "$VENDOR")"
@@ -452,16 +456,20 @@ jobs:
           if grep -qs 'camouflageSecretRoundTripper' "$STAGE/http_client.go"; then
             echo "::error::the old patch variant (client-level) is in effect, the XMLPOST would go out without the secret"; exit 1; fi
           # the core's connectivity rule: a slow ocserv handshake is not a dead proxy, and the
-          # pings keep running on a tunnel that is open but idle, so the status stays honest
+          # pings keep running on a tunnel that is open but idle, so the status stays honest.
           #
-          # applied from this directory, not from app/hiddify-core: the sources live in the same
-          # git repository as the app, and "git apply" inside a subdirectory resolves the paths in
-          # the patch against that subdirectory and applies nothing while still exiting 0
-          git apply --check --directory=hiddify-core "$P/hiddify-core-ping-threshold.patch"
-          git apply --directory=hiddify-core "$P/hiddify-core-ping-threshold.patch"
-          grep -qs 'maxPing     = 180000' hiddify-core/v2/hcore/connectivity.go || {
+          # The patch header starts at the repository root (b/hiddify-core/v2/hcore/...), so it
+          # is applied from app/ as it is, with no --directory. r17 applied it from this very
+          # directory (app/hiddify-core) with --directory=hiddify-core: git joined the two
+          # prefixes, looked for app/hiddify-core/hiddify-core/v2/hcore/connectivity.go and the
+          # step died with "No such file or directory". A bare "git apply" also has no
+          # "not found" state of its own — the marker greps below are what make a silent no-op
+          # impossible.
+          git -C .. apply --check "$P/hiddify-core-ping-threshold.patch"
+          git -C .. apply "$P/hiddify-core-ping-threshold.patch"
+          grep -qs 'maxPing     = 180000' v2/hcore/connectivity.go || {
             echo "::error::the core ping threshold patch did not apply"; exit 1; }
-          grep -qs 'IdleTimeout:    badoption.Duration(time.Hour)' hiddify-core/v2/config/builder.go || {
+          grep -qs 'IdleTimeout:    badoption.Duration(time.Hour)' v2/config/builder.go || {
             echo "::error::the core idle timeout patch did not apply"; exit 1; }
           rm -rf "$VENDOR"
           mkdir -p "$(dirname "$VENDOR")"
