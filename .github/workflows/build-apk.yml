@@ -54,10 +54,10 @@ jobs:
       app_sha: ${{ steps.sha.outputs.app_sha }}
     steps:
       # prints the revision of this file into the log, so a stale copy in the repository
-      # cannot be mistaken for a fresh one: the value must be r22
+      # cannot be mistaken for a fresh one: the value must be r23
       - name: Workflow revision
         # quoted: an unquoted YAML scalar cannot contain ": " (the colon in "camouflage: …")
-        run: 'echo "workflow revision r22 — r21 plus: the Flutter .webp launcher icons are removed before the Eclipse mipmaps are copied, so aapt2 sees no duplicate resources"'
+        run: 'echo "workflow revision r23 — r22 plus: the Eclipse icon no longer breaks compileReleaseKotlin (drawable/ic_launcher_foreground for the service notification is kept)"'
 
       - name: Checkout the patches
         uses: actions/checkout@v6
@@ -614,17 +614,22 @@ jobs:
           SRC="$GITHUB_WORKSPACE/patches-repo/logo/android"
           DST=android/app/src/main/res
           test -d "$SRC" || { echo "::error::logo/android is missing in the patches repository"; exit 1; }
-          # старые иконки Flutter в .webp и в других каталогах: имя то же, формат другой, и aapt2
-          # видит два ресурса с одним именем
+          # старые иконки Flutter в .webp: имя то же, формат другой, и aapt2 видит два ресурса
+          # с одним именем. Удаляются только те, что мешают: ic_launcher и ic_launcher_round.
+          #
+          # ic_launcher_foreground НЕ удаляется: на него ссылается Kotlin
+          # (BoxService.kt: R.drawable.ic_launcher_foreground — иконка уведомления сервиса).
+          # r22 снесла его вместе со всеми drawable-иконками, и compileReleaseKotlin упал с
+          # "Unresolved reference 'ic_launcher_foreground'". Наша копия лежит в drawable-nodpi.
           echo "before:"; find "$DST" -name 'ic_launcher*' | sort
+          find "$DST" -name 'ic_launcher.webp' -o -name 'ic_launcher_round.webp' -o \
+                         -name 'ic_launcher.png' -o -name 'ic_launcher_round.png' | xargs -r rm -f
           find "$DST" -name 'ic_launcher*.webp' -delete
-          find "$DST" -name 'ic_launcher*.png' -delete
-          # у Flutter есть и drawable-вариант резервной иконки — он тоже даёт второй ic_launcher
-          find "$DST" -name 'ic_launcher*' -path '*/drawable*' -delete
           cp -a "$SRC"/. "$DST"/
           for f in mipmap-anydpi-v26/ic_launcher.xml mipmap-anydpi-v26/ic_launcher_round.xml \
                    mipmap-xxxhdpi/ic_launcher.png mipmap-xxxhdpi/ic_launcher_foreground.png \
-                   mipmap-xxxhdpi/ic_launcher_background.png; do
+                   mipmap-xxxhdpi/ic_launcher_background.png \
+                   drawable-nodpi/ic_launcher_foreground.png; do
             test -s "$DST/$f" || { echo "::error::$f did not land in app/android/app/src/main/res"; exit 1; }
           done
           grep -qs '@mipmap/ic_launcher_background' "$DST/mipmap-anydpi-v26/ic_launcher.xml" || {
@@ -646,6 +651,11 @@ jobs:
             echo "::error::duplicate launcher resources, aapt2 will reject the build: $dup"; exit 1
           fi
           echo "ok: no duplicate launcher resource names"
+          # BoxService.kt: "setSmallIcon(R.drawable.ic_launcher_foreground)" — если этого файла
+          # нет ни в одном drawable*, Kotlin не соберётся через шесть минут Gradle
+          find "$DST" -name 'ic_launcher_foreground.*' -path '*/drawable*' | grep -q . || {
+            echo "::error::R.drawable.ic_launcher_foreground would be undefined, BoxService.kt will not compile"; exit 1; }
+          echo "ok: R.drawable.ic_launcher_foreground is defined (the service notification icon)"
 
       - name: Build the APK
         working-directory: app
