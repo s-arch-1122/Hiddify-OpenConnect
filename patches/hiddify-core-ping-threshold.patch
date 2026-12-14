@@ -1,16 +1,11 @@
 diff --git a/hiddify-core/v2/hcore/connectivity.go b/hiddify-core/v2/hcore/connectivity.go
 --- a/hiddify-core/v2/hcore/connectivity.go
 +++ b/hiddify-core/v2/hcore/connectivity.go
-@@ -1,5 +1,7 @@
- // maxPing is the first delay that is no ping: a real delay is 0 < delay < maxPing, a test that
- // failed is timeoutPing.
- const (
+@@ -115 +115,3 @@
 -	maxPing     = 65000
 +	// 180 s, not 65: an OpenConnect proxy runs a TLS login and a CSTP negotiation on a fresh
 +	// session, and a test that lands on one waits for all of it.
 +	maxPing     = 180000
- 	timeoutPing = int32(monitoring.TimeoutDelay)
-)
 diff --git a/hiddify-core/v2/config/builder.go b/hiddify-core/v2/config/builder.go
 --- a/hiddify-core/v2/config/builder.go
 +++ b/hiddify-core/v2/config/builder.go
