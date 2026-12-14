@@ -1,6 +1,7 @@
 # Hiddify-OpenConnect 1.2
 
-Hiddify v5.9.15 с поддержкой openconnect://
+Hiddify v5.9.15 с поддержкой OpenConnect
+
 Что это за приложение
 Hiddify — клиент для прокси и VPN: профиль, кнопка подключения, статистика трафика, список серверов. Работает поверх своего ядра (sing-box) и по умолчанию знает VLESS, VMess, Trojan, Shadowsocks, Hysteria, WireGuard и другие протоколы.
 
