@@ -54,10 +54,10 @@ jobs:
       app_sha: ${{ steps.sha.outputs.app_sha }}
     steps:
       # prints the revision of this file into the log, so a stale copy in the repository
-      # cannot be mistaken for a fresh one: the value must be r14
+      # cannot be mistaken for a fresh one: the value must be r17
       - name: Workflow revision
         # quoted: an unquoted YAML scalar cannot contain ": " (the colon in "camouflage: …")
-        run: 'echo "workflow revision r14 — r13 plus: the release step survives its own output, the checksum file is portable, the prebuilt core aar must be replaced and the Dart parser test runs"'
+        run: 'echo "workflow revision r17 — r16 plus: the Eclipse launcher icon (adaptive mipmaps from logo/android)"'
 
       - name: Checkout the patches
         uses: actions/checkout@v6
@@ -189,6 +189,18 @@ jobs:
             echo "::error::the sing-openconnect camouflage patch did not apply"; exit 1; }
           if grep -qs 'camouflageSecretRoundTripper' "$STAGE/http_client.go"; then
             echo "::error::the old patch variant (client-level) is in effect, the XMLPOST would go out without the secret"; exit 1; fi
+          # the core's connectivity rule: a slow ocserv handshake is not a dead proxy, and the
+          # pings keep running on a tunnel that is open but idle, so the status stays honest
+          #
+          # applied from this directory, not from app/hiddify-core: the sources live in the same
+          # git repository as the app, and "git apply" inside a subdirectory resolves the paths in
+          # the patch against that subdirectory and applies nothing while still exiting 0
+          git apply --check --directory=hiddify-core "$P/hiddify-core-ping-threshold.patch"
+          git apply --directory=hiddify-core "$P/hiddify-core-ping-threshold.patch"
+          grep -qs 'maxPing     = 180000' hiddify-core/v2/hcore/connectivity.go || {
+            echo "::error::the core ping threshold patch did not apply"; exit 1; }
+          grep -qs 'IdleTimeout:    badoption.Duration(time.Hour)' hiddify-core/v2/config/builder.go || {
+            echo "::error::the core idle timeout patch did not apply"; exit 1; }
           rm -rf "$VENDOR"
           mkdir -p "$(dirname "$VENDOR")"
           cp -r "$STAGE" "$VENDOR"
@@ -439,6 +451,18 @@ jobs:
             echo "::error::the sing-openconnect camouflage patch did not apply"; exit 1; }
           if grep -qs 'camouflageSecretRoundTripper' "$STAGE/http_client.go"; then
             echo "::error::the old patch variant (client-level) is in effect, the XMLPOST would go out without the secret"; exit 1; fi
+          # the core's connectivity rule: a slow ocserv handshake is not a dead proxy, and the
+          # pings keep running on a tunnel that is open but idle, so the status stays honest
+          #
+          # applied from this directory, not from app/hiddify-core: the sources live in the same
+          # git repository as the app, and "git apply" inside a subdirectory resolves the paths in
+          # the patch against that subdirectory and applies nothing while still exiting 0
+          git apply --check --directory=hiddify-core "$P/hiddify-core-ping-threshold.patch"
+          git apply --directory=hiddify-core "$P/hiddify-core-ping-threshold.patch"
+          grep -qs 'maxPing     = 180000' hiddify-core/v2/hcore/connectivity.go || {
+            echo "::error::the core ping threshold patch did not apply"; exit 1; }
+          grep -qs 'IdleTimeout:    badoption.Duration(time.Hour)' hiddify-core/v2/config/builder.go || {
+            echo "::error::the core idle timeout patch did not apply"; exit 1; }
           rm -rf "$VENDOR"
           mkdir -p "$(dirname "$VENDOR")"
           cp -r "$STAGE" "$VENDOR"
@@ -553,6 +577,36 @@ jobs:
           fi
           df -h
 
+      # Иконка Eclipse из каталога logo/android того же репозитория. Копирование, а не патч:
+      # картинка в patches/ весит столько же и «не применилась» на двоичном файле молчит.
+      # Строки манифеста проверяются грепом — резервная иконка Flutter и mipmap-каталоги с
+      # теми же именами уже есть в исходниках, поэтому копия без проверки выглядела бы успешной.
+      - name: The launcher icon is the Eclipse one
+        working-directory: app
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/patches-repo/logo/android"
+          DST=android/app/src/main/res
+          test -d "$SRC" || { echo "::error::logo/android is missing in the patches repository"; exit 1; }
+          # те же имена, что у Flutter: старый файл перезапишется, новый каталог добавится
+          cp -a "$SRC"/. "$DST"/
+          for f in mipmap-anydpi-v26/ic_launcher.xml mipmap-anydpi-v26/ic_launcher_round.xml \
+                   mipmap-xxxhdpi/ic_launcher.png mipmap-xxxhdpi/ic_launcher_foreground.png \
+                   mipmap-xxxhdpi/ic_launcher_background.png; do
+            test -s "$DST/$f" || { echo "::error::$f did not land in app/android/app/src/main/res"; exit 1; }
+          done
+          grep -qs '@mipmap/ic_launcher_background' "$DST/mipmap-anydpi-v26/ic_launcher.xml" || {
+            echo "::error::ic_launcher.xml is not the Eclipse adaptive icon"; exit 1; }
+          manifest=android/app/src/main/AndroidManifest.xml
+          grep -qs 'android:icon="@mipmap/ic_launcher"' "$manifest" || {
+            echo "::error::the manifest does not name @mipmap/ic_launcher as the app icon"; exit 1; }
+          if grep -qs 'android:roundIcon="@mipmap/ic_launcher_round"' "$manifest"; then
+            echo "ok: icon and roundIcon both point at the new mipmaps"
+          else
+            echo "::warning::the manifest has no android:roundIcon — launchers that ask for a round icon fall back to ic_launcher"
+          fi
+          find "$DST" -name 'ic_launcher*' | sort
+
       - name: Build the APK
         working-directory: app
         run: |
@@ -646,5 +700,7 @@ jobs:
           # jq: "join" needs an array, so the tag line and the asset urls are joined as one list —
           # the old expression fed it strings and failed the step after a successful upload
           echo "ссылки на файлы релиза:"
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,prerelease,assets \
-            --jq '(["\(.tagName) prerelease=\(.prerelease)"] + [.assets[].url]) | join("\n")'
+          # the gh field is isPrerelease, not prerelease (that is the REST API name) — r14
+          # failed right here after a successful publish, on the informational echo only
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isPrerelease,assets \
+            --jq '(["\(.tagName) prerelease=\(.isPrerelease)"] + [.assets[].url]) | join("\n")'
