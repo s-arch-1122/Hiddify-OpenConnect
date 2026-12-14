@@ -54,10 +54,10 @@ jobs:
       app_sha: ${{ steps.sha.outputs.app_sha }}
     steps:
       # prints the revision of this file into the log, so a stale copy in the repository
-      # cannot be mistaken for a fresh one: the value must be r19
+      # cannot be mistaken for a fresh one: the value must be r20
       - name: Workflow revision
         # quoted: an unquoted YAML scalar cannot contain ": " (the colon in "camouflage: …")
-        run: 'echo "workflow revision r19 — r18 plus: the core patch hunks match hiddify-core b736fe99 line by line (comment text, indent, hunk length)"'
+        run: 'echo "workflow revision r20 — r19 plus: the core patch step prints its own hash and the target lines before it applies"'
 
       - name: Checkout the patches
         uses: actions/checkout@v6
@@ -201,6 +201,9 @@ jobs:
           # is timeoutPing") and the wrong indent of the MonitoringOptions block, so the step died
           # with "patch does not apply". Both files below are copied verbatim from hiddify-core
           # b736fe99; the marker greps catch any further drift of these two numbers.
+          echo "core patch: $P/hiddify-core-ping-threshold.patch"
+          sha256sum "$P/hiddify-core-ping-threshold.patch"
+          grep -n 'maxPing' v2/hcore/connectivity.go | head -5
           git -C .. apply --check "$P/hiddify-core-ping-threshold.patch"
           git -C .. apply "$P/hiddify-core-ping-threshold.patch"
           grep -qs 'maxPing     = 180000' v2/hcore/connectivity.go || {
@@ -469,6 +472,9 @@ jobs:
           # is timeoutPing") and the wrong indent of the MonitoringOptions block, so the step died
           # with "patch does not apply". Both files below are copied verbatim from hiddify-core
           # b736fe99; the marker greps catch any further drift of these two numbers.
+          echo "core patch: $P/hiddify-core-ping-threshold.patch"
+          sha256sum "$P/hiddify-core-ping-threshold.patch"
+          grep -n 'maxPing' v2/hcore/connectivity.go | head -5
           git -C .. apply --check "$P/hiddify-core-ping-threshold.patch"
           git -C .. apply "$P/hiddify-core-ping-threshold.patch"
           grep -qs 'maxPing     = 180000' v2/hcore/connectivity.go || {
