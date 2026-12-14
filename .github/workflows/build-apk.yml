@@ -54,10 +54,10 @@ jobs:
       app_sha: ${{ steps.sha.outputs.app_sha }}
     steps:
       # prints the revision of this file into the log, so a stale copy in the repository
-      # cannot be mistaken for a fresh one: the value must be r18
+      # cannot be mistaken for a fresh one: the value must be r19
       - name: Workflow revision
         # quoted: an unquoted YAML scalar cannot contain ": " (the colon in "camouflage: …")
-        run: 'echo "workflow revision r18 — r17 plus: the core patch is applied on its real paths (the r17 step died on app/hiddify-core/hiddify-core/...)"'
+        run: 'echo "workflow revision r19 — r18 plus: the core patch hunks match hiddify-core b736fe99 line by line (comment text, indent, hunk length)"'
 
       - name: Checkout the patches
         uses: actions/checkout@v6
@@ -193,12 +193,14 @@ jobs:
           # pings keep running on a tunnel that is open but idle, so the status stays honest.
           #
           # The patch header starts at the repository root (b/hiddify-core/v2/hcore/...), so it
-          # is applied from app/ as it is, with no --directory. r17 applied it from this very
-          # directory (app/hiddify-core) with --directory=hiddify-core: git joined the two
-          # prefixes, looked for app/hiddify-core/hiddify-core/v2/hcore/connectivity.go and the
-          # step died with "No such file or directory". A bare "git apply" also has no
-          # "not found" state of its own — the marker greps below are what make a silent no-op
-          # impossible.
+          # is applied from app/ as it is, with no --directory. Two earlier layouts failed here:
+          # r17 ran "git apply --directory=hiddify-core" from app/hiddify-core and git joined the
+          # two prefixes into app/hiddify-core/hiddify-core/v2/hcore/... ("No such file or
+          # directory"); r18 found the right directory but its hunks carried the wrong comment
+          # line of connectivity.go ("// timed out is maxPing or more", upstream says "// failed
+          # is timeoutPing") and the wrong indent of the MonitoringOptions block, so the step died
+          # with "patch does not apply". Both files below are copied verbatim from hiddify-core
+          # b736fe99; the marker greps catch any further drift of these two numbers.
           git -C .. apply --check "$P/hiddify-core-ping-threshold.patch"
           git -C .. apply "$P/hiddify-core-ping-threshold.patch"
           grep -qs 'maxPing     = 180000' v2/hcore/connectivity.go || {
@@ -459,12 +461,14 @@ jobs:
           # pings keep running on a tunnel that is open but idle, so the status stays honest.
           #
           # The patch header starts at the repository root (b/hiddify-core/v2/hcore/...), so it
-          # is applied from app/ as it is, with no --directory. r17 applied it from this very
-          # directory (app/hiddify-core) with --directory=hiddify-core: git joined the two
-          # prefixes, looked for app/hiddify-core/hiddify-core/v2/hcore/connectivity.go and the
-          # step died with "No such file or directory". A bare "git apply" also has no
-          # "not found" state of its own — the marker greps below are what make a silent no-op
-          # impossible.
+          # is applied from app/ as it is, with no --directory. Two earlier layouts failed here:
+          # r17 ran "git apply --directory=hiddify-core" from app/hiddify-core and git joined the
+          # two prefixes into app/hiddify-core/hiddify-core/v2/hcore/... ("No such file or
+          # directory"); r18 found the right directory but its hunks carried the wrong comment
+          # line of connectivity.go ("// timed out is maxPing or more", upstream says "// failed
+          # is timeoutPing") and the wrong indent of the MonitoringOptions block, so the step died
+          # with "patch does not apply". Both files below are copied verbatim from hiddify-core
+          # b736fe99; the marker greps catch any further drift of these two numbers.
           git -C .. apply --check "$P/hiddify-core-ping-threshold.patch"
           git -C .. apply "$P/hiddify-core-ping-threshold.patch"
           grep -qs 'maxPing     = 180000' v2/hcore/connectivity.go || {
