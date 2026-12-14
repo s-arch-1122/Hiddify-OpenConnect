@@ -273,16 +273,29 @@ say "Иконка Eclipse"
   SRC="$HERE/logo/android"
   DST="$APP/android/app/src/main/res"
   [ -d "$SRC" ] || die "нет каталога logo/android с иконкой"
+  # исходники Flutter держат иконки в .webp в тех же mipmap-каталогах: одно имя, два формата —
+  # для aapt2 это два ресурса с одним id, сборка падает с "Duplicate resources".
+  # ic_launcher_foreground не трогаем: на него ссылается Kotlin
+  # (BoxService.kt: R.drawable.ic_launcher_foreground — иконка уведомления сервиса),
+  # наша копия лежит в drawable-nodpi
+  find "$DST" \( -name 'ic_launcher.webp' -o -name 'ic_launcher_round.webp' \
+    -o -name 'ic_launcher.png' -o -name 'ic_launcher_round.png' \) -delete
+  find "$DST" -name 'ic_launcher*.webp' -delete
   cp -a "$SRC"/. "$DST"/
   for f in mipmap-anydpi-v26/ic_launcher.xml mipmap-anydpi-v26/ic_launcher_round.xml \
            mipmap-xxxhdpi/ic_launcher.png mipmap-xxxhdpi/ic_launcher_foreground.png \
-           mipmap-xxxhdpi/ic_launcher_background.png; do
+           mipmap-xxxhdpi/ic_launcher_background.png \
+           drawable-nodpi/ic_launcher_foreground.png; do
     [ -s "$DST/$f" ] || die "$f не попал в android/app/src/main/res"
   done
   grep -qs '@mipmap/ic_launcher_background' "$DST/mipmap-anydpi-v26/ic_launcher.xml" \
     || die "ic_launcher.xml — не адаптивная иконка Eclipse"
   grep -qs 'android:icon="@mipmap/ic_launcher"' "$APP/android/app/src/main/AndroidManifest.xml" \
     || die "в манифесте иконка приложения не @mipmap/ic_launcher"
+  dup="$(find "$DST" -name 'ic_launcher*' | sed 's|\.[^.]*$||' | sort | uniq -d)"
+  [ -z "$dup" ] || die "дубли ресурсов иконки, aapt2 их отвергнет: $dup"
+  find "$DST" -name 'ic_launcher_foreground.*' -path '*/drawable*' | grep -q . \
+    || die "R.drawable.ic_launcher_foreground не определён — BoxService.kt не соберётся"
   say "иконки на месте: $(find "$DST" -name 'ic_launcher*' | wc -l) файлов"
 )
 
