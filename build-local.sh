@@ -5,7 +5,7 @@
 # и .github/actions/setup-flutter тега v5.9.15): android-apk-install-deps ->
 # android-apk-prepare -> ядро из исходников -> android-apk-release.
 #
-# Нужны: git, curl, unzip, JDK 17, Android SDK (platform-tools), NDK 28.2.13676358,
+# Нужны: git, curl, unzip, make, JDK 17, Android SDK (platform-tools), NDK 28.2.13676358,
 #        Go, Flutter 3.38.5, ~20 ГБ диска и доступ в сеть.
 #        Android SDK/NDK проще всего получить через sdkmanager, Flutter — через git clone
 #        стабильной ветки. Скрипт сам ничего не скачивает, кроме репозитория hiddify-app:
@@ -16,7 +16,10 @@
 #   REF=v5.9.14 ./build-local.sh      # другой тег
 #   WORK=$HOME/hiddify-build ./build-local.sh
 #
-# Результат: out/*.apk и out/SHA256SUMS.
+# Результат: out/*.apk и out/SHA256SUMS (имена файлов в нём без путей, поэтому
+# "sha256sum -c SHA256SUMS" работает в любой папке, куда их скачали).
+#
+# Тесты конвертера здесь, как и в CI, — гейт: упавший тест останавливает сборку.
 
 set -euo pipefail
 
@@ -33,7 +36,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 say "Проверка инструментов"
 missing=""
-for t in git curl unzip java go flutter; do
+for t in git curl unzip java go flutter make; do
   have "$t" || missing="$missing $t"
 done
 [ -n "${ANDROID_HOME:-}${ANDROID_SDK_ROOT:-}" ] || missing="$missing ANDROID_HOME"
@@ -47,8 +50,12 @@ if [ -d "$ANDROID_NDK_HOME" ]; then
 fi
 
 go version
-java -version 2>&1 | head -1
-flutter --version | head -1
+java -version 2>&1 | sed -n 1p
+# sed, not "head -1": head closes the pipe early, the writer gets SIGPIPE and pipefail kills the run
+fv="$(flutter --version 2>/dev/null | sed -n '1s/^Flutter \([0-9.]*\).*/\1/p')"
+echo "flutter: ${fv:-?} (в ките проверено на $FLUTTER_VERSION)"
+[ -z "$fv" ] || [ "$fv" = "$FLUTTER_VERSION" ] \
+  || say "ВНИМАНИЕ: Flutter $fv, а шаги Makefile и Gradle проверены на $FLUTTER_VERSION"
 printf 'диск: '; df -h "$WORK" 2>/dev/null | tail -1 || df -h . | tail -1
 
 say "Клонирование hiddify-app $REF"
@@ -57,6 +64,14 @@ if [ ! -d "$APP/.git" ]; then
   git clone https://github.com/hiddify/hiddify-app.git "$APP"
 fi
 git -C "$APP" fetch --tags --force
+# REF=v5.9.14 на уже собранном WORK=… : в дереве лежат патчи прошлого прогона, и checkout
+# падает с "Your local changes would be overwritten". Поэтому перед сменой тега дерево
+# сбрасывается (патчи применяются заново ниже)
+if [ -n "$(git -C "$APP" status --porcelain)" ]; then
+  say "дерево $APP изменено прошлым прогоном — сбрасываю перед checkout $REF"
+  git -C "$APP" reset --hard -q
+  git -C "$APP" submodule foreach --recursive 'git reset --hard -q && git clean -fdq' >/dev/null
+fi
 git -C "$APP" checkout "$REF"
 # .gitmodules у hiddify задаёт сабмодули по SSH (ssh://git@github.com/… у приложения,
 # git@github.com:… у ray2sing внутри ядра), а ключей GitHub на чистой машине нет —
@@ -76,14 +91,19 @@ echo "коммит: $(git -C "$APP" rev-parse --short HEAD)"
 
 say "Применение патчей"
 P="$HERE/patches"
-if git -C "$APP" apply --reverse --check "$P/hiddify-app-openconnect.patch" 2>/dev/null; then
-  say "патчи уже применены, пропускаю"
-else
-  git -C "$APP" apply --check "$P/hiddify-app-openconnect.patch"
-  git -C "$APP/hiddify-core/ray2sing" apply --check "$P/ray2sing-openconnect.patch"
-  git -C "$APP" apply "$P/hiddify-app-openconnect.patch"
-  git -C "$APP/hiddify-core/ray2sing" apply "$P/ray2sing-openconnect.patch"
-fi
+# каждый патч проверяется отдельно: прошлый прогон мог успеть применить только первый
+# (например, упав на вендоринге), и общий guard по одному патчу молча пропустил бы второй
+apply_once() { # $1 = репозиторий, $2 = файл патча
+  if git -C "$1" apply --reverse --check "$2" 2>/dev/null; then
+    say "уже применён: $(basename "$2")"
+    return 0
+  fi
+  git -C "$1" apply --check "$2" || die "патч $(basename "$2") не подходит к дереву $1"
+  git -C "$1" apply "$2"
+  say "применён: $(basename "$2")"
+}
+apply_once "$APP" "$P/hiddify-app-openconnect.patch"
+apply_once "$APP/hiddify-core/ray2sing" "$P/ray2sing-openconnect.patch"
 test -f "$APP/hiddify-core/ray2sing/ray2sing/openconnect.go" \
   || die "после применения патчей нет ray2sing/openconnect.go"
 
@@ -117,6 +137,9 @@ if [ ! -f "$VENDOR/go.mod" ] || ! grep -qs 'transport = &camouflageSecretRoundTr
   # разрешает пути относительно объемлющего репозитория, ничего не применяет и всё равно
   # возвращает 0 — так молча собирается непропатченное дерево
   STAGE="$(mktemp -d)"
+  # без trap любой die ниже (патч не подошёл, маркер не найден) оставлял в /tmp полную копию
+  # дерева библиотеки; в workflow такой trap есть
+  trap 'rm -rf "$STAGE"' EXIT
   cp -r "$SOURCE/." "$STAGE/"
   chmod -R u+w "$STAGE"
   ( cd "$STAGE" && git apply --ignore-whitespace --check "$P/sing-openconnect-camouflage.patch" ) \
@@ -126,12 +149,14 @@ if [ ! -f "$VENDOR/go.mod" ] || ! grep -qs 'transport = &camouflageSecretRoundTr
   # фронтенда (frontend.authenticationClient), а не через тот, что возвращает newHTTPClient
   grep -qs 'transport = &camouflageSecretRoundTripper' "$STAGE/oidc.go" \
     || die "вендоренный sing-openconnect не пропатчен"
-  grep -qs 'camouflageSecretRoundTripper' "$STAGE/http_client.go" \
-    && die "в вендоренном дереве старая (клиентская) версия патча — запросы уйдут без секрета"
+  if grep -qs 'camouflageSecretRoundTripper' "$STAGE/http_client.go"; then
+    die "в вендоренном дереве старая (клиентская) версия патча — запросы уйдут без секрета"
+  fi
   mkdir -p "$SING_BOX/replace"
   rm -rf "$VENDOR"
   cp -r "$STAGE" "$VENDOR"
   rm -rf "$STAGE"
+  trap - EXIT
   say "вендоренный sing-openconnect пропатчен"
 fi
 # replace — только в главном модуле: replace из go.mod зависимости Go не применяет, а главный
@@ -172,12 +197,14 @@ say "Проверка: sing-box умеет openconnect, конвертер со�
   go build github.com/sagernet/sing-box/protocol/openconnect \
     || die "патченный стек openconnect не компилируется"
   echo "ok: стек openconnect компилируется"
-  # тест — диагностика, сборку не останавливает. Флаг -checklinkname=0 повторяет LDFLAGS ядра
-  # (hiddify-core/Makefile: "-w -s -checklinkname=0"): форк sing-box линкуется на внутренние
-  # символы runtime/pprof (experimental/libbox/internal/oomprofile), без этого флага тестовый
-  # бинарник не линкуется: "invalid reference to runtime/pprof.parseProcSelfMaps"
+  # Тест — гейт, как и в CI: он проверяет сам разбор ссылки (камуфляж, флаги, ошибки), а шаги
+  # выше — только то, что патченный код компилируется. Флаг -checklinkname=0 повторяет LDFLAGS
+  # ядра (hiddify-core/Makefile: "-w -s -checklinkname=0"): форк sing-box линкуется на
+  # внутренние символы runtime/pprof (experimental/libbox/internal/oomprofile), без этого флага
+  # тестовый бинарник не линкуется: "invalid reference to runtime/pprof.parseProcSelfMaps"
   go test -run 'OpenConnect' -count=1 -v -ldflags='-checklinkname=0' \
-    github.com/hiddify/ray2sing/ray2sing || true
+    github.com/hiddify/ray2sing/ray2sing \
+    || die "тесты конвертера не прошли — разбор openconnect:// сломан"
 )
 
 say "Инструменты сборки платформы (android-apk-install-deps)"
@@ -198,22 +225,38 @@ say "Пакеты, сгенерённый код и предсобранное �
 )
 
 # Предсобранное ядро не умеет openconnect://, поэтому ядро пересобирается из пропатченного
-# сабмодуля и подменяет свой файл в android/app/libs.
+# сабмодуля и подменяет свой файл в android/app/libs. Что подмена действительно произошла,
+# проверяется по хешу: иначе зелёная сборка могла бы унести в APK предсобранное ядро.
 say "Ядро из исходников поверх предсобранного"
 (
   cd "$APP"
   export PATH="$HOME/go/bin:$(go env GOPATH)/bin:$HOME/.pub-cache/bin:$PATH"
-  if make -n build-android-libs >/dev/null 2>&1; then
+  [ -f android/app/libs/hiddify-core.aar ] \
+    || die "android-apk-prepare не положил предсобранное ядро — заменять нечего"
+  before="$(sha256sum android/app/libs/hiddify-core.aar | cut -d' ' -f1)"
+  # make -qp перечисляет цели, ничего не запуская; make -n заодно выполняет строки с
+  # рекурсивным $(MAKE) и сообщает об их ошибке. Вывод идёт через переменную: "make -qp | grep -q"
+  # убивает make сигналом SIGPIPE и роняет конвейер по pipefail
+  make_db="$(make -qp 2>/dev/null || true)"
+  if grep -q '^build-android-libs:' <<< "$make_db"; then
     make build-android-libs
   else
     say "цели build-android-libs нет, собираю ядро напрямую"
     make -C hiddify-core -f Makefile android
-    aar="$(find hiddify-core/bin -maxdepth 1 -name '*.aar' -print -quit)"
-    [ -n "$aar" ] || die "ядро собралось, но .aar не найден в hiddify-core/bin"
+    # самый свежий .aar, а не первый попавшийся: bin/ переживает прошлые прогоны
+    aar="$(find hiddify-core/bin -maxdepth 1 -name '*.aar' -printf '%T@ %p\n' 2>/dev/null \
+      | sort -n | tail -1 | cut -d' ' -f2- || true)"
+    [ -n "$aar" ] || die "ядро собралось, но свежего .aar нет в hiddify-core/bin"
     cp -v "$aar" android/app/libs/hiddify-core.aar
   fi
+  after="$(sha256sum android/app/libs/hiddify-core.aar | cut -d' ' -f1)"
+  [ "$before" != "$after" ] \
+    || die "предсобранное ядро не заменилось: в APK уйдёт ядро без openconnect://"
   ls -la android/app/libs
-  unzip -l android/app/libs/hiddify-core.aar | head -20
+  unzip -l android/app/libs/hiddify-core.aar | sed -n '1,20p'
+  markers="$(unzip -p android/app/libs/hiddify-core.aar | strings | grep -c 'camouflage_secret' || true)"
+  [ "${markers:-0}" -gt 0 ] \
+    || say "ВНИМАНИЕ: в ядре нет camouflage_secret — секрет камуфляжа не дойдёт до сервера"
 )
 
 say "Сборка APK"
@@ -226,14 +269,31 @@ say "Сборка APK"
 say "Сбор артефактов"
 rm -rf "$HERE/out"; mkdir -p "$HERE/out"
 apk="$APP/build/app/outputs/flutter-apk"
-cp "$apk"/*arm64-v8a*.apk "$HERE/out/Hiddify-openconnect-arm64.apk" || say "нет arm64 apk"
-cp "$apk"/*armeabi-v7a*.apk "$HERE/out/Hiddify-openconnect-arm7.apk" || say "нет arm7 apk"
-cp "$apk"/*x86_64*.apk "$HERE/out/Hiddify-openconnect-x86_64.apk" || say "нет x64 apk"
-cp "$apk"/app-release.apk "$HERE/out/Hiddify-openconnect-universal.apk" || say "нет universal apk"
+# ровно один файл на ABI или внятная ошибка: "cp glob файл" при двух совпадениях падает, а
+# прежнее "|| say" превращало это в зелёный прогон без APK под ожидаемым именем
+copy_one() { # $1 = шаблон в flutter-apk, $2 = суффикс имени, $3 = yes, если файл обязателен
+  local hits=() f
+  for f in "$apk"/$1; do
+    if [ -f "$f" ]; then hits+=( "$f" ); fi
+  done
+  if [ "${#hits[@]}" -eq 1 ]; then
+    cp -v "${hits[0]}" "$HERE/out/Hiddify-openconnect-$2.apk"
+  elif [ "$3" = yes ]; then
+    die "ожидался ровно один $1 в $apk, найдено ${#hits[@]} — APK для телефона не собран"
+  else
+    say "нет $2 apk (найдено ${#hits[@]}), продолжаю"
+  fi
+}
+copy_one '*arm64-v8a*.apk' arm64 yes
+copy_one '*armeabi-v7a*.apk' arm7 no
+copy_one '*x86_64*.apk' x86_64 no
+copy_one 'app-release.apk' universal no
 # страховка: всё остальное, что собралось, раскладывается с сохранением путей
 ( cd "$APP" && find build -name '*.apk' -path '*release*' -print0 \
     | xargs -0 -r cp --parents -t "$HERE/out" )
-find "$HERE/out" -name '*.apk' -exec sha256sum {} + | sort -k2 > "$HERE/out/SHA256SUMS"
+# имена файлов без путей: APK и этот файл оказываются в одной папке после скачивания, и
+# "sha256sum -c SHA256SUMS" должен работать там без префикса out/
+( cd "$HERE/out" && sha256sum *.apk > SHA256SUMS )
 test -s "$HERE/out/SHA256SUMS" || die "APK не собрались"
 cat "$HERE/out/SHA256SUMS"
 say "Готово. APK в $HERE/out (debug-подпись)"

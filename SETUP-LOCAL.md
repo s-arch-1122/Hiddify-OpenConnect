@@ -210,7 +210,7 @@ REF=v5.9.14 ./build-local.sh                 # другой тег
 | Проверка sing-box и конвертера | `grep` по `constant/proxy.go`, `option/openconnect.go`, `go build`, `go test -run OpenConnect` | 3–6 мин |
 | android-apk-install-deps | SDK-пакеты, gomobile, инструменты платформы | 5–15 мин |
 | android-apk-prepare | `pub get`, `build_runner`, `slang`, предсобранное ядро и ассеты | 10–20 мин |
-| Ядро из исходников | `build-android-libs` (или `make -C hiddify-core -f Makefile android`), подмена `android/app/libs/hiddify-core.aar` | 15–30 мин |
+| Ядро из исходников | `build-android-libs` (или `make -C hiddify-core -f Makefile android`), подмена `android/app/libs/hiddify-core.aar` — с проверкой по sha256, что предсобранное ядро действительно заменено | 15–30 мин |
 | android-apk-release | Flutter-сборка APK, ABI-сплиты + universal | 15–25 мин |
 | Сбор артефактов | раскладка имён, `SHA256SUMS` | секунды |
 
@@ -218,7 +218,12 @@ REF=v5.9.14 ./build-local.sh                 # другой тег
 пропускаются, кэши Gradle/pub остаются.
 
 Остановиться и продолжить позже можно в любой момент — просто запустите снова с
-тем же `WORK`; скрипт не перезатрёт уже применённые патчи.
+тем же `WORK`; скрипт не перезатрёт уже применённые патчи (каждый патч проверяется
+отдельно, поэтому частично применённое состояние не считается готовым).
+
+Сменить версию на том же `WORK` тоже можно: `REF=v5.9.14 ./build-local.sh` — скрипт
+сбросит дерево и сабмодули перед `checkout`, иначе git отказался бы переключать тег
+поверх применённых патчей.
 
 ## Шаг 8. Что получилось
 

@@ -135,12 +135,23 @@ gh run watch
 (`28.2.13676358`) → `Toolchain versions` (пишет `toolchain.txt`) →
 `Install the build tools` (`make android-apk-install-deps`) →
 `Packages, generated code and prebuilt core libraries` (`make android-apk-prepare`)
-→ `Build the Go core from source over the prebuilt one` → `Build the APK`
+→ `The patched profile parser passes its test` (Dart-тест патча) →
+`Build the Go core from source over the prebuilt one` → `Build the APK`
 (`make android-apk-release`) → `Collect the APKs`.
 
-На что смотреть: `Install the Android NDK` должен показать каталог
-`.../ndk/28.2.13676358`; `Build the Go core…` — непустой список в
-`android/app/libs`; `Collect the APKs` — таблицу с контрольными суммами.
+На что смотреть:
+
+- `Install the Android NDK` — каталог `.../ndk/28.2.13676358`;
+- `The patched profile parser passes its test` — `+1: All tests passed!`; шаг гоняет
+  только добавленный патчем тест (`--plain-name 'an OpenConnect link'`), остальные
+  тесты того же файла — забота приложения;
+- `Build the Go core…` — две строки с хешами:
+  `prebuilt core aar: <хеш>` и `packaged core aar: <хеш>`, хеши обязаны **различаться**
+  (шаг падает с `the prebuilt core aar was not replaced`, если ядро осталось
+  предсобранным — в нём нет `openconnect://`), плюс `ok: the core aar carries
+  camouflage_secret (<N> occurrences)`;
+- `Collect the APKs` — таблицу с контрольными суммами и строку `::error::expected
+  exactly one *arm64-v8a*.apk`, если APK для телефона не собрался.
 
 ## Шаг 7. Если `Verify` покраснел
 
@@ -164,6 +175,11 @@ gh run watch
 | `patch does not apply` / `the sing-openconnect camouflage patch did not apply` на `sing-openconnect-camouflage.patch` | форк стал резолвить другую версию библиотеки, и патч разошёлся с новым кодом | пришлите лог, пересоберу патч под новую версию |
 | `has no CamouflageSecret` / `transport = &camouflageSecretRoundTripper` не найден в `oidc.go` | патч лёг не туда: форк sing-box или вендоренная библиотека не той версии | пришлите лог шага вендоринга |
 | `the old patch variant (client-level) is in effect` | исполняется старая копия workflow (r10 и раньше): обёртка ставилась на клиент `newHTTPClient`, через который XMLPOST не идёт | обновите файл и запустите **новый** Run workflow; в логе первого шага должно быть `workflow revision r11` |
+| `gh: Resource not accessible by integration` (HTTP 403) на шаге `Publish the APK as a Release` | токене прогона не разрешили запись: настройки репозитория ограничивают права Actions | Settings → Actions → General → Workflow permissions → **Read and write permissions**, затем новый запуск; APK при этом всё равно лежит в артефактах прогона |
+| `release openconnect-v5.9.15 already exists` | релиз с таким тегом создан вручную | ничего делать не нужно: шаг загружает файлы в существующий релиз через `--clobber`; сообщение появляется только в старых копиях workflow |
+| `the prebuilt core aar was not replaced` | `android-apk-prepare` скачало предсобранное ядро, а пересборка его не заменила — в APK ушло бы ядро без `openconnect://` | шаг теперь падает именно на этом (в r13 и раньше сборка в такой ситуации оставалась зелёной); пришлите лог шага `Build the Go core from source over the prebuilt one` |
+| `::warning::camouflage_secret is not in the core aar` | ядро пересобралось, но в нём нет поля камуфляжа — патч sing-box не попал в сборку ядра | проверьте строки `CamouflageSecret` в логе шага вендоринга; если их нет — обновите файл workflow и запустите новый прогон |
+| шаг `Publish the APK as a Release` красный, но релиз на странице **есть**, в логе `cannot iterate over: string` (или `could not parse expression`) | поломанный `--jq` в старых копиях workflow (r13 и раньше): `join` получал строку вместо массива и падал уже **после** загрузки файлов | ничего не перезаливать: обновите `.github/workflows/build-apk.yml`, файлы релиза на месте; в актуальной версии выражение собирает массив |
 | `missing go.sum entry for module …` при сборке ядра | граф зависимостей изменился сильнее, чем ожидалось (новая версия зависимости из вендоренной библиотеки) | пришлите лог — добавлю версии в `go.sum` отдельным шагом |
 
 Пока `Verify` красный, `Build` **не начнётся** — это и есть смысл быстрого job-а.
@@ -189,6 +205,47 @@ app/build/app/outputs/flutter-apk/…  ← те же APK под исходным
 
 Хеш в имени артефакта — это коммит `hiddify-app`, из которого собрано: по нему
 всегда видно, что именно вы поставили. Артефакты хранятся 14 дней.
+
+### Начиная с r12 тот же APK кладётся в Release
+
+Последний шаг job-а `Build` выполняет `gh release` и создаёт (или обновляет) релиз с
+тегом `openconnect-v5.9.15`: файлы `Hiddify-openconnect-arm64.apk`, остальные
+архитектуры, `SHA256SUMS`. Отличия от артефакта:
+
+| | Артефакт прогона | Файл релиза |
+|---|---|---|
+| ссылка | только со страницы прогона, требует входа | постоянная `…/releases/download/openconnect-v5.9.15/…` |
+| срок | 14 дней (`retention-days`) | пока не удалите релиз |
+| после нового прогона | появляется новый zip | файлы в том же релизе **заменяются** (`--clobber`), второго релиза не появляется |
+
+Релиз помечен `prerelease` — он не становится «последним релизом» репозитория и
+не путается с официальными сборками.
+
+Одно требование к настройкам репозитория: права токена. В **Settings → Actions → General →
+Workflow permissions** должно быть выбрано **Read and write permissions** (иначе
+шаг упадёт с `Resource not accessible by integration`). В файле это уже
+прописано: `permissions: contents: read` по умолчанию и `contents: write`
+только у job-а `Build` — больше ни на что права не расширяются.
+
+Если репозиторий **приватный**, прямая ссылка на файл релиза отдаётся только
+после входа в GitHub, поэтому телефон по ней ничего не скачает. Варианты: скачать
+APK на компьютере и передать на телефон (или `adb install`), либо сделать релиз
+в публичном репозитории. В самом APK пароля и секрета нет — они в профиле,
+который вы вводите в приложении, — но сам файл сборки станет доступен всем.
+
+### Если публикации в релиз нет (r11 и раньше) — положить руками
+
+1. Со страницы прогона скачать артефакт `hiddify-openconnect-apk-v5.9.15-<sha>.zip`,
+   распаковать.
+2. В репозитории: **Releases → Draft a new release** → тег `openconnect-v5.9.15`
+   (создать из коммита прогона) → загрузить перетаскиванием `Hiddify-openconnect-arm64.apk`
+   и `SHA256SUMS` → поставить галочку **Set as a pre-release** → **Publish release**.
+3. Тот же результат из консоли (если стоит `gh` и вы залогинены):
+
+```bash
+gh release create openconnect-v5.9.15 out/*.apk out/SHA256SUMS \
+  --title "Hiddify v5.9.15 + OpenConnect" --prerelease --generate-notes
+```
 
 ## Шаг 9. Проверить скачанное
 
@@ -248,6 +305,62 @@ openconnect://servadm:ПАРОЛЬ@servoc.mooo.com:443?СЕКРЕТ
 Если в журнале ядра `unknown field "camouflage_secret"` — установлен APK, собранный
 **до** патча камуфляжа: поле понимает только новая сборка, нужен APK из нового прогона
 workflow.
+
+### Самоподписанный сертификат сервера
+
+Если в журнале ядра
+
+```
+ERROR endpoint/openconnect[Имя § 0]: client terminated: send AnyConnect authentication request:
+Post "https://ХОСТ:443?СЕКРЕТ": tls: failed to verify certificate: x509: certificate signed by unknown authority
+```
+
+то секрет уже уходит (он виден в URL), а клиент не доверяет сертификату сервера — так
+почти всегда у ocserv на роутере, где стоит самоподписанный сертификат. Два способа:
+
+1. Разрешить любой сертификат — в ссылку добавить `insecure=1`:
+
+   ```
+   openconnect://user:pass@ХОСТ:443?secret=СЕКРЕТ&insecure=1#Имя
+   ```
+
+   Трафик остаётся зашифрованным, но подлинность сервера не проверяется — годится, когда
+   адрес ваш и канал до него не перехватывается.
+
+2. Закрепить сертификат (лучше): `fingerprint=sha256/БАЗА64` — тогда проверка подписи
+   пропускается, но сертификат должен совпасть побайтово. Значение берётся так:
+
+   ```bash
+   openssl s_client -connect ХОСТ:443 -servername ХОСТ </dev/null 2>/dev/null \
+     | openssl x509 -outform der | openssl dgst -sha256 -binary | openssl base64
+   ```
+
+### Самая частая опечатка в ссылке: схема написана дважды
+
+Схема в ссылке одна — `openconnect://`. Писать ещё и `https://` перед адресом нельзя:
+
+```
+openconnect://servadm:ПАРОЛЬ@https://ca65.example.pro:443?secret=СЕКРЕТ   ← неверно
+openconnect://servadm:ПАРОЛЬ@ca65.example.pro:443?secret=СЕКРЕТ           ← верно
+```
+
+В первом случае адрес сервера определяется как `https://https:` — хостом становится
+слово `https`, а настоящий адрес с портом уходит в путь и теряется. Приложение
+профиль создаёт, а подключение падает на резолве имени (`no such host` в журнале ядра),
+что легко принять за «сервер не отвечает» или «мешает версия сервера». Начиная с этой
+версии конвертер такую ссылку отвергает прямо при импорте с текстом
+`the address must be host:port without a scheme`, а не отдаёт пустой endpoint.
+
+Отличить «сервер живой, но ссылка кривая» просто: открыть адрес браузере как
+`https://ХОСТ:ПОРТ/?СЕКРЕТ`. Если ocserv отвечает XMLом
+
+```xml
+<config-auth client="vpn" type="auth-request">
+  <auth id="main"><message>Please enter your username.</message>…
+```
+
+— сервер работает, TLS на месте и **секрет принят** (с `camouflage = true` без секрета
+ответ был бы `401`), и виновата только ссылка или версия приложения на телефоне.
 
 ## Шаг 12. Повторные запуски
 
