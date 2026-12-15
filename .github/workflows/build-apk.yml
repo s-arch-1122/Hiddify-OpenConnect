@@ -54,10 +54,10 @@ jobs:
       app_sha: ${{ steps.sha.outputs.app_sha }}
     steps:
       # prints the revision of this file into the log, so a stale copy in the repository
-      # cannot be mistaken for a fresh one: the value must be r25
+      # cannot be mistaken for a fresh one: the value must be r27
       - name: Workflow revision
         # quoted: an unquoted YAML scalar cannot contain ": " (the colon in "camouflage: …")
-        run: 'echo "workflow revision r25 — r24 plus: every exit path of the DTLS channel is logged into the app log (read, write, timers, owner close) to name the cause of the ocserv DTLS churn"'
+        run: 'echo "workflow revision r27 — r26 plus: openconnect links take bmtu= (X-CSTP-Base-MTU), the MTU the server derives the UDP packet size from; the CSTP request and response MTUs are logged"'
 
       - name: Checkout the patches
         uses: actions/checkout@v6
