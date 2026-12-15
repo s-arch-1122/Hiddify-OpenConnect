@@ -26,7 +26,7 @@ diff --git a/ray2sing/h_openconnect_test.go b/ray2sing/h_openconnect_test.go
 new file mode 100644
 --- /dev/null
 +++ b/ray2sing/h_openconnect_test.go
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,103 @@
 +package ray2sing
 +
 +import (
@@ -49,7 +49,7 @@ new file mode 100644
 +func TestOpenConnectLink(t *testing.T) {
 +	link := "openconnect://alice:p%40ss%3Aword@vpn.example.com:8443/corp" +
 +		"?flavor=GP&group=staff&sni=gw.example.com&insecure=1&fingerprint=pin-sha256:AAA,pin-sha256:BBB" +
-+		"&no_udp=1&pfs=true&mtu=1300&user_agent=AnyConnect&os=android#Office%20VPN"
++		"&no_udp=1&pfs=true&mtu=1300&bmtu=1280&user_agent=AnyConnect&os=android#Office%20VPN"
 +
 +	endpoint, err := OpenConnectSingbox(link)
 +	require.NoError(t, err)
@@ -67,6 +67,7 @@ new file mode 100644
 +	require.True(t, opts.NoUDP)
 +	require.True(t, opts.PFS)
 +	require.EqualValues(t, 1300, opts.MTU)
++	require.EqualValues(t, 1280, opts.BaseMTU, "the link MTU announced to the server")
 +	require.Equal(t, "AnyConnect", opts.UserAgent)
 +	require.Equal(t, "android", opts.ReportedOS)
 +}
@@ -89,6 +90,8 @@ new file mode 100644
 +	require.Error(t, err, "unknown flavor")
 +	_, err = OpenConnectSingbox("openconnect://vpn.example.com?mtu=big")
 +	require.Error(t, err, "bad mtu")
++	_, err = OpenConnectSingbox("openconnect://vpn.example.com?bmtu=big")
++	require.Error(t, err, "bad bmtu")
 +	_, err = OpenConnectSingbox("openconnect://user:pass@https://vpn.example.com:443?secret=abc")
 +	require.Error(t, err, "the scheme written twice: the host would become the word https")
 +}
@@ -131,7 +134,7 @@ diff --git a/ray2sing/openconnect.go b/ray2sing/openconnect.go
 new file mode 100644
 --- /dev/null
 +++ b/ray2sing/openconnect.go
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,189 @@
 +package ray2sing
 +
 +import (
@@ -159,7 +162,9 @@ new file mode 100644
 +//	fingerprint  the pinned certificate fingerprints, separated by commas
 +//	no_udp       1 to keep to TLS, with no DTLS
 +//	pfs          1 to require perfect forward secrecy
-+//	mtu          the tunnel's MTU
++//	mtu          the tunnel's MTU header, X-CSTP-MTU; ocserv ignores it, so it changes little
++//	bmtu         the link MTU announced to the server, X-CSTP-Base-MTU; the server derives the
++//	             tunnel MTU from it, and 1280 is the least it accepts. Aliases base_mtu, baseMTU
 +//	user_agent   the User-Agent to send
 +//	os           the operating system to report: linux, linux-64, win, mac-intel, android, apple-ios
 +//	hostname     the local host name to report
@@ -194,6 +199,7 @@ new file mode 100644
 +	"pfs": true,
 +	"ipv6_off": true, "no_ipv6": true,
 +	"mtu": true,
++	"bmtu": true, "base_mtu": true, "baseMTU": true,
 +	"secret": true, "camouflage": true, "camouflage_secret": true,
 +}
 +
@@ -268,6 +274,16 @@ new file mode 100644
 +			return nil, fmt.Errorf("openconnect link: bad mtu %q", mtu)
 +		}
 +		opts.MTU = uint32(value)
++	}
++	for _, key := range []string{"bmtu", "base_mtu", "baseMTU"} {
++		if raw := query.Get(key); raw != "" {
++			value, err := strconv.ParseUint(raw, 10, 32)
++			if err != nil {
++				return nil, fmt.Errorf("openconnect link: bad bmtu %q", raw)
++			}
++			opts.BaseMTU = uint32(value)
++			break
++		}
 +	}
 +
 +	// a server with "camouflage = true" in ocserv.conf accepts the client only at

@@ -16,7 +16,7 @@
 отступов (отступы в Go на компиляцию не влияют), а если функция переписана —
 скрипт падает с внятным сообщением и не портит дерево.
 
-Правка только добавляет вызовы Logger.InfoContext и одну вспомогательную
+Правка только добавляет вызовы Logger.WarnContext и одну вспомогательную
 функцию. Поведение канала не меняется.
 """
 
@@ -41,7 +41,7 @@ edit(
 	}
 """,
     """	if c.negotiation.Logger != nil {
-		c.negotiation.Logger.InfoContext(c.ctx, "DTLS channel starting: cipher suite ",
+		c.negotiation.Logger.WarnContext(c.ctx, "DTLS channel starting: cipher suite ",
 			c.negotiation.CipherSuite, ", address ", c.negotiation.Address,
 			", MTU ", c.negotiation.MTU, ", minimum MTU ", c.negotiation.MinimumMTU,
 			", DPD ", c.negotiation.DPD, ", keepalive ", c.negotiation.Keepalive)
@@ -63,7 +63,7 @@ edit(
 	}
 """,
     """	if c.negotiation.Logger != nil {
-		c.negotiation.Logger.InfoContext(c.ctx, "DTLS MTU probe result: ", detectedMTU,
+		c.negotiation.Logger.WarnContext(c.ctx, "DTLS MTU probe result: ", detectedMTU,
 			" of proposed ", c.negotiation.MTU, " (0 means no probe passed)")
 	}
 	if detectedMTU > 0 {
@@ -81,7 +81,7 @@ edit(
 """,
     """			if c.ctx.Err() == nil && err != io.EOF {
 				if c.negotiation.Logger != nil {
-					c.negotiation.Logger.InfoContext(c.ctx, "DTLS read error: ", err)
+					c.negotiation.Logger.WarnContext(c.ctx, "DTLS read error: ", err)
 				}
 				c.terminate(E.Cause(err, "read DTLS packet"))
 """,
@@ -98,7 +98,7 @@ edit(
     """	n, err := conn.Write(packet)
 	if err != nil {
 		if c.negotiation.Logger != nil {
-			c.negotiation.Logger.InfoContext(c.ctx, "DTLS write error (", len(packet),
+			c.negotiation.Logger.WarnContext(c.ctx, "DTLS write error (", len(packet),
 				" bytes): ", err)
 		}
 		wrappedErr := E.Cause(err, "write DTLS packet")
@@ -114,7 +114,7 @@ edit(
 """,
     """func (c *anyConnectDTLSChannel) Close() error {
 	if c.negotiation.Logger != nil {
-		c.negotiation.Logger.InfoContext(c.ctx, "DTLS channel closed by the CSTP session")
+		c.negotiation.Logger.WarnContext(c.ctx, "DTLS channel closed by the CSTP session")
 	}
 	c.terminate(nil)
 """,
@@ -131,7 +131,7 @@ edit(
     """func (c *anyConnectDTLSChannel) terminate(err error) {
 	c.doneOnce.Do(func() {
 		if c.negotiation.Logger != nil {
-			c.negotiation.Logger.InfoContext(c.ctx, "DTLS channel terminated: ",
+			c.negotiation.Logger.WarnContext(c.ctx, "DTLS channel terminated: ",
 				anyConnectDTLSTerminateReason(err))
 		}
 		c.access.Lock()
@@ -167,7 +167,39 @@ edit(
     "anyConnectDTLSMTUProbeDisabled = true",
 )
 
-# 9. Таймеры: истёк DPD, не записался keepalive, не запросился rekey.
+# 9. Какие MTU клиент отправляет серверу: base (X-CSTP-Base-MTU) и tunnel (X-CSTP-MTU).
+edit(
+    "cstp_client.go",
+    """	baseMTU, tunnelMTU := calculateCSTPRequestMTU(client.options.BaseMTU, client.options.MTU, remoteAddress)
+""",
+    """	baseMTU, tunnelMTU := calculateCSTPRequestMTU(client.options.BaseMTU, client.options.MTU, remoteAddress)
+	if client.options.Logger != nil {
+		client.options.Logger.WarnContext(client.options.Context, "CSTP request MTU: base ",
+			baseMTU, ", tunnel ", tunnelMTU, " (from options base ", client.options.BaseMTU,
+			", mtu ", client.options.MTU, ")")
+	}
+""",
+    "CSTP request MTU",
+)
+
+# 10. Что ответил сервер: его data MTU и база.
+edit(
+    "cstp_client.go",
+    """	mtu, err := parsePositiveCSTPInteger(headers.Get("X-CSTP-MTU"), "X-CSTP-MTU")
+	if err != nil {
+""",
+    """	if client.options.Logger != nil {
+		client.options.Logger.WarnContext(client.options.Context, "CSTP response MTU: server ",
+			headers.Get("X-CSTP-MTU"), ", base ", headers.Get("X-CSTP-Base-MTU"),
+			", link ", headers.Get("X-CSTP-Link-MTU"))
+	}
+	mtu, err := parsePositiveCSTPInteger(headers.Get("X-CSTP-MTU"), "X-CSTP-MTU")
+	if err != nil {
+""",
+    "CSTP response MTU",
+)
+
+# 11. Таймеры: истёк DPD, не записался keepalive, не запросился rekey.
 edit(
     "dtls_rekey.go",
     """			err := c.processTimers(now)
@@ -177,7 +209,7 @@ edit(
     """			err := c.processTimers(now)
 			if err != nil {
 				if c.negotiation.Logger != nil {
-					c.negotiation.Logger.InfoContext(c.ctx, "DTLS timer error: ", err)
+					c.negotiation.Logger.WarnContext(c.ctx, "DTLS timer error: ", err)
 				}
 				c.terminate(err)
 """,
