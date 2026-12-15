@@ -54,10 +54,10 @@ jobs:
       app_sha: ${{ steps.sha.outputs.app_sha }}
     steps:
       # prints the revision of this file into the log, so a stale copy in the repository
-      # cannot be mistaken for a fresh one: the value must be r24
+      # cannot be mistaken for a fresh one: the value must be r25
       - name: Workflow revision
         # quoted: an unquoted YAML scalar cannot contain ": " (the colon in "camouflage: …")
-        run: 'echo "workflow revision r24 — r23 plus: the vendored sing-openconnect keeps its DTLS channel alive (MTU probe tolerates mobile RTT and no longer aborts UDP)"'
+        run: 'echo "workflow revision r25 — r24 plus: every exit path of the DTLS channel is logged into the app log (read, write, timers, owner close) to name the cause of the ocserv DTLS churn"'
 
       - name: Checkout the patches
         uses: actions/checkout@v6
@@ -198,6 +198,13 @@ jobs:
             git apply --ignore-whitespace "$P/sing-openconnect-dtls-mtu.patch" )
           grep -qs 'found := false' "$STAGE/dtls_mtu.go" || {
             echo "::error::the sing-openconnect DTLS MTU patch did not apply"; exit 1; }
+          # The server cannot tell why the client sent close_notify: the same journal line
+          # appears for a read failure, a write failure, an expired DPD or a deliberate close.
+          # This diagnostic edit logs every exit path of the DTLS channel into the app log so
+          # the next run reports a cause instead of a guess. Logging only, no behaviour change.
+          python3 "$P/sing-openconnect-dtls-logging.py" "$STAGE"
+          grep -qs 'DTLS channel terminated' "$STAGE/dtls_session.go" || {
+            echo "::error::the DTLS diagnostic logging did not apply"; exit 1; }
           # the core's connectivity rule: a slow ocserv handshake is not a dead proxy, and the
           # pings keep running on a tunnel that is open but idle, so the status stays honest.
           #
@@ -480,6 +487,13 @@ jobs:
             git apply --ignore-whitespace "$P/sing-openconnect-dtls-mtu.patch" )
           grep -qs 'found := false' "$STAGE/dtls_mtu.go" || {
             echo "::error::the sing-openconnect DTLS MTU patch did not apply"; exit 1; }
+          # The server cannot tell why the client sent close_notify: the same journal line
+          # appears for a read failure, a write failure, an expired DPD or a deliberate close.
+          # This diagnostic edit logs every exit path of the DTLS channel into the app log so
+          # the next run reports a cause instead of a guess. Logging only, no behaviour change.
+          python3 "$P/sing-openconnect-dtls-logging.py" "$STAGE"
+          grep -qs 'DTLS channel terminated' "$STAGE/dtls_session.go" || {
+            echo "::error::the DTLS diagnostic logging did not apply"; exit 1; }
           # the core's connectivity rule: a slow ocserv handshake is not a dead proxy, and the
           # pings keep running on a tunnel that is open but idle, so the status stays honest.
           #
