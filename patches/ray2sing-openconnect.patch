@@ -107,20 +107,20 @@ new file mode 100644
 +}
 +
 +func TestOpenConnectCamouflageSecret(t *testing.T) {
-+	endpoint, err := OpenConnectSingbox("openconnect://servadm:p%40ss@servoc.mooo.com:443?flavor=anyconnect&secret=s3cret-demo#ocserv")
++	endpoint, err := OpenConnectSingbox("openconnect://user:p%40ss@vpn.example.com:443?flavor=anyconnect&secret=s3cret-demo#ocserv")
 +	require.NoError(t, err)
 +	opts := hOpenConnect(t, endpoint)
 +	require.Equal(t, "s3cret-demo", opts.CamouflageSecret)
-+	require.Equal(t, "https://servoc.mooo.com:443", opts.Server, "the secret is not part of the server URL")
++	require.Equal(t, "https://vpn.example.com:443", opts.Server, "the secret is not part of the server URL")
 +	require.Equal(t, "anyconnect", opts.Flavor)
 +
 +	// the ocserv URL form: a bare key in the query is the secret
-+	endpoint, err = OpenConnectSingbox("openconnect://servoc.mooo.com/?s3cret-demo")
++	endpoint, err = OpenConnectSingbox("openconnect://vpn.example.com/?s3cret-demo")
 +	require.NoError(t, err)
 +	require.Equal(t, "s3cret-demo", hOpenConnect(t, endpoint).CamouflageSecret)
 +
 +	// a known bare flag is not the secret
-+	endpoint, err = OpenConnectSingbox("openconnect://servoc.mooo.com?no_udp&pfs")
++	endpoint, err = OpenConnectSingbox("openconnect://vpn.example.com?no_udp&pfs")
 +	require.NoError(t, err)
 +	opts = hOpenConnect(t, endpoint)
 +	require.Empty(t, opts.CamouflageSecret)

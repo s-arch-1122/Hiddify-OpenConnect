@@ -1,0 +1,71 @@
+diff --git a/dtls_mtu.go b/dtls_mtu.go
+index 034ea3b..f3ded64 100644
+--- a/dtls_mtu.go
++++ b/dtls_mtu.go
+@@ -10,9 +10,11 @@ import (
+ )
+ 
+ const (
+-	anyConnectDTLSMTUProbeInterval = 50 * time.Millisecond
++	// Окно ожидания эха поднято с 50 мс: на мобильных сетях RTT 30-150 мс, и проба
++	// не успевала получить ответ, считая рабочий размер пакета непроходимым.
++	anyConnectDTLSMTUProbeInterval = 200 * time.Millisecond
+ 	anyConnectDTLSMTUProbeTimeout  = 10 * time.Second
+-	anyConnectDTLSMTUProbeRetries  = 6
++	anyConnectDTLSMTUProbeRetries  = 3
+ )
+ 
+ // Upstream probe_mtu sends padded DTLS DPD requests and binary-searches for the largest echoed payload between the IP minimum and the negotiated tunnel MTU.
+@@ -36,6 +38,7 @@ func detectAnyConnectDTLSMTU(ctx context.Context, conn net.Conn, minimum int, ma
+ 	lower := minimum
+ 	upper := maximum
+ 	candidate := maximum
++	found := false
+ 	for lower < upper && time.Now().Before(probeDeadline) {
+ 		if ctx.Err() != nil {
+ 			return 0, ctx.Err()
+@@ -48,10 +51,20 @@ func detectAnyConnectDTLSMTU(ctx context.Context, conn net.Conn, minimum int, ma
+ 			probeDeadline,
+ 		)
+ 		if probeErr != nil {
+-			return 0, probeErr
++			if ctx.Err() != nil {
++				return 0, ctx.Err()
++			}
++			// Провал пробы означает лишь то, что кандидат не прошёл, а не то, что канал
++			// нерабочий: на мобильной сети запись паддинга может упасть (ENOBUFS,
++			// таймаут сокета), хотя обычный трафик по DTLS после этого идёт нормально.
++			// Раньше ошибка пробы возвращалась в Start(), тот закрывал только что
++			// установленный DTLS-канал, сервер получал close_notify и клиент заново
++			// поднимал DTLS — отсюда цикл "setting up DTLS-PSK / closed gracefully".
++			successful = false
+ 		}
+ 		if successful {
+ 			lower = candidate
++			found = true
+ 		} else {
+ 			upper = candidate - 1
+ 		}
+@@ -60,6 +73,11 @@ func detectAnyConnectDTLSMTU(ctx context.Context, conn net.Conn, minimum int, ma
+ 		}
+ 		candidate = (lower + upper + 1) / 2
+ 	}
++	if !found {
++		// Ни одна проба не прошла: MTU неизвестен. Возвращать минимум нельзя — он
++		// занизит MTU туннеля; пусть останется значение, предложенное сервером.
++		return 0, nil
++	}
+ 	return lower, nil
+ }
+ 
+@@ -87,6 +105,10 @@ func probeAnyConnectDTLSMTUCandidate(
+ 			if E.IsMulti(err, syscall.EMSGSIZE) {
+ 				return false, nil
+ 			}
++			if E.IsTimeout(err) {
++				// Дедлайн записи истёк: датаграмма не ушла, кандидат не прошёл.
++				return false, nil
++			}
+ 			if ctx.Err() != nil {
+ 				return false, ctx.Err()
+ 			}
