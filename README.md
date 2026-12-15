@@ -183,7 +183,7 @@ openconnect://ivan:qwerty123@vpn.company.ru:443?user_agent=AnyConnect-compatible
 | Файл | Что это |
 |---|---|
 | `.github/workflows/build-apk.yml` | CI: проверка патчей, сборка ядра и APK, публикация релиза |
-| `patches/` | шесть патчей: разбор `openconnect://`, камуфляж ocserv (два), порог пинга ядра, DTLS/MTU в `sing-openconnect`, интеграция OpenConnect в приложение |
+| `patches/` | шесть патчей и один скрипт правки: разбор `openconnect://`, камуфляж ocserv (два), порог пинга ядра, DTLS/MTU в `sing-openconnect`, диагностика DTLS, интеграция OpenConnect в приложение |
 | `logo/` | иконка приложения (ресурсы Android в `logo/android`) |
 | `build-local.sh` | та же сборка на своей машине |
 | [BUILD-REPORT.md](BUILD-REPORT.md) | аудит: что проверено по исходникам и почему сделано так |

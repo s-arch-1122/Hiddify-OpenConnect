@@ -168,6 +168,12 @@ if [ ! -f "$VENDOR/go.mod" ] || ! grep -qs 'transport = &camouflageSecretRoundTr
     || die "патч sing-openconnect-dtls-mtu не подходит к дереву из кэша"
   ( cd "$STAGE" && git apply --ignore-whitespace "$P/sing-openconnect-dtls-mtu.patch" )
   grep -qs 'found := false' "$STAGE/dtls_mtu.go" || die "вендоренный sing-openconnect без правки DTLS/MTU"
+  # сервер не может отличить ошибку чтения от ошибки записи, истечения DPD и штатного
+  # закрытия: одна и та же строка close_notify. Эта правка пишет причину в лог ядра.
+  python3 "$P/sing-openconnect-dtls-logging.py" "$STAGE" \
+    || die "не удалось вставить диагностику DTLS в дерево sing-openconnect"
+  grep -qs 'DTLS channel terminated' "$STAGE/dtls_session.go" \
+    || die "диагностика DTLS не вставилась"
   mkdir -p "$SING_BOX/replace"
   rm -rf "$VENDOR"
   cp -r "$STAGE" "$VENDOR"
