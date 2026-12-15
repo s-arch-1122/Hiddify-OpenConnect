@@ -187,6 +187,8 @@ gh run watch
 | `has no constant/proxy.go` | файлы форка переименованы | сообщите мне — поправлю проверку и патч |
 | `Unable to determine Flutter version for channel: prod` | `subosito/flutter-action` берёт канал Flutter из переменной окружения `CHANNEL`, а она была занята под `make`-канал приложения; к тому же ` @v2` тянет свежую 2.4x вместо запиненной upstream 2.21.0 | в актуальной версии `CHANNEL` передаётся только в командную строку `make`, а экшен запинен на `fd55f4c… # v2.21.0`; обновите файл и запустите новый Run workflow |
 | `--- FAIL` в тестах конвертера | патч не сошёлся по смыслу | пришлите вывод теста, разберу |
+| `the sing-openconnect DTLS MTU patch did not apply` | в новой ревизии `sing-openconnect` переписали `dtls_mtu.go`: сместились константы пробы или её тело | пришлите вывод `git apply` — пересоберу патч под эту ревизию. Сборка без него не пойдёт: маркер-проверка `found := false` не даст молча собрать непропатченное дерево |
+| в журнале ocserv повторяются пары `setting up DTLS-PSK connection` / `Client closed DTLS session gracefully` | клиент не удерживает DTLS-канал (в r23 и раньше — проба MTU с окном 50 мс закрывала канал) | поставить APK r24 и проверить `occtl show users`: у пользователя транспорт должен быть `DTLS`, а не `TLS`. Если цикл остался — пришлите лог ядра приложения с включённым debug, добавлю логирование причины закрытия |
 | `main module (github.com/hiddify/hiddify-core) does not contain package …/ray2sing` | исполняется старая копия workflow: шаг запускается из `hiddify-core`, где вложенный модуль `ray2sing` не виден | в файле должно быть `go build github.com/hiddify/ray2sing/ray2sing`; обновите файл и запустите **новый** Run workflow (у нового — другой хеш коммита) |
 | `not enough arguments in call to readRetry.Wait` / `UDPEgressPoolOptions has no field or method EphemeralPorts` | сборка шла в графе зависимостей модуля `ray2sing`, а не ядра — форк новее его `sing`/`sing-tun` | в актуальной версии проверка идёт по import-path из `hiddify-core`; обновите файл и запустите новый Run workflow |
 | `error: pathspec '29757281a247' did not match any file(s) known to git` | исполняется старая копия workflow (r7 и раньше): она брала библиотеку через `git clone` + `git checkout` по SHA, а этот коммит недостижим из ветвей репозитория | в актуальной версии источник — кэш модулей Go; обновите файл и запустите **новый** Run workflow |
@@ -306,7 +308,12 @@ adb install -r Hiddify-openconnect-arm64.apk
 ## Шаг 11. Проверить саму фичу
 
 1. Скопируйте ссылку в буфер обмена:
-   `openconnect://user:pass@vpn.example.com:443?flavor=anyconnect&group=staff&insecure=0#Работа`
+
+   ```
+   openconnect://user:pass@vpn.example.com:443#Имя
+   openconnect://user:pass@vpn.example.com:443?flavor=anyconnect&group=staff&insecure=0#Имя
+   ```
+
 2. В приложении: добавление профиля → **из буфера обмена** (или QR-код).
 3. Профиль должен появиться в списке с типом **OpenConnect**. Это значит, что
    Dart-часть патча работает.
@@ -314,16 +321,32 @@ adb install -r Hiddify-openconnect-arm64.apk
    сервера (flavor, group, cookie, fingerprint), а не в сборке: смотрите журнал
    ядра в приложении.
 
-**Если на сервере включён камуфляж** (`camouflage = true` в `ocserv.conf`), сервер
-принимает клиента только по адресу с секретом, и ссылка должна его содержать:
+**Ссылки для импорта.** Без секрета — обычный сервер, камуфляж выключен. С секретом —
+сервер с `camouflage = true`: он принимает клиента только по адресу с секретом и без него
+ответит `401` ещё до проверки пароля.
 
 ```
-openconnect://servadm:ПАРОЛЬ@servoc.mooo.com:443?flavor=anyconnect&secret=СЕКРЕТ
-openconnect://servadm:ПАРОЛЬ@servoc.mooo.com:443?СЕКРЕТ
+# 0. Минимум: адрес и учётные данные, больше ничего.
+openconnect://user:pass@vpn.example.com:443#Имя
+
+# 0a. Сертификат сервера самоподписанный:
+#     insecure=1 — разрешены ненадёжные сервера.
+openconnect://user:pass@vpn.example.com:443?insecure=1#Имя
+```
+
+```
+# 1. Секрет параметром — понятнее всего и безопасно при любых символах.
+openconnect://user:pass@vpn.example.com:443?secret=СЕКРЕТ
+
+# 2. Секрет и самоподписанный сертификат вместе.
+openconnect://user:pass@vpn.example.com:443?secret=СЕКРЕТ&insecure=1
+
+# 3. Голый ключ вместо secret= — так секрет стоит в URL сервера, https://host/?СЕКРЕТ.
+openconnect://user:pass@vpn.example.com:443?СЕКРЕТ
 ```
 
 Проверка та же, что для CLI: если `echo | openconnect --protocol=anyconnect
---user=servadm --passwd-on-stdin 'https://servoc.mooo.com/?СЕКРЕТ'` подключается, секрет
+--user=user --passwd-on-stdin 'https://vpn.example.com/?СЕКРЕТ'` подключается, секрет
 верный — остаётся перенести его в ссылку для приложения. Ответ `401` в журнале ядра
 почти всегда означает, что секрет не тот или ссылка без него: сервер отвечает `401`
 ещё до проверки пароля.
@@ -366,8 +389,8 @@ Post "https://ХОСТ:443?СЕКРЕТ": tls: failed to verify certificate: x50
 Схема в ссылке одна — `openconnect://`. Писать ещё и `https://` перед адресом нельзя:
 
 ```
-openconnect://servadm:ПАРОЛЬ@https://ca65.example.pro:443?secret=СЕКРЕТ   ← неверно
-openconnect://servadm:ПАРОЛЬ@ca65.example.pro:443?secret=СЕКРЕТ           ← верно
+openconnect://user:pass@https://vpn.example.com:443?secret=СЕКРЕТ   ← неверно
+openconnect://user:pass@vpn.example.com:443?secret=СЕКРЕТ           ← верно
 ```
 
 В первом случае адрес сервера определяется как `https://https:` — хостом становится

@@ -161,6 +161,13 @@ if [ ! -f "$VENDOR/go.mod" ] || ! grep -qs 'transport = &camouflageSecretRoundTr
   if grep -qs 'camouflageSecretRoundTripper' "$STAGE/http_client.go"; then
     die "в вендоренном дереве старая (клиентская) версия патча — запросы уйдут без секрета"
   fi
+  # UDP/DTLS: проба MTU шла с окном 50 мс и любую свою ошибку считала приговором каналу —
+  # на мобильной сети (RTT 30-150 мс) только что поднятый DTLS закрывался сразу и поднимался
+  # заново; в журнале сервера это "setting up DTLS-PSK connection" / "Client closed ...".
+  ( cd "$STAGE" && git apply --ignore-whitespace --check "$P/sing-openconnect-dtls-mtu.patch" ) \
+    || die "патч sing-openconnect-dtls-mtu не подходит к дереву из кэша"
+  ( cd "$STAGE" && git apply --ignore-whitespace "$P/sing-openconnect-dtls-mtu.patch" )
+  grep -qs 'found := false' "$STAGE/dtls_mtu.go" || die "вендоренный sing-openconnect без правки DTLS/MTU"
   mkdir -p "$SING_BOX/replace"
   rm -rf "$VENDOR"
   cp -r "$STAGE" "$VENDOR"

@@ -260,22 +260,42 @@ adb install -r out/Hiddify-openconnect-arm64.apk
 из буфера (или отсканируйте QR):
 
 ```
-openconnect://user:pass@vpn.example.com:443?flavor=anyconnect&group=staff&insecure=0#Работа
+openconnect://user:pass@vpn.example.com:443#Имя
+openconnect://user:pass@vpn.example.com:443?flavor=anyconnect&group=staff&insecure=0#Имя
 ```
 
 В списке профилей должен появиться профиль с типом **OpenConnect**. Если профиль
 появился — патч Dart работает; если соединение поднимается — работает и Go-часть.
 
-Если на сервере включён камуфляж (`camouflage = true` в `ocserv.conf`), сервер принимает
-клиента только по адресу с секретом, поэтому секрет указывается в ссылке:
+Ссылка без секрета — обычный сервер, камуфляж в его конфиге выключен:
 
 ```
-openconnect://servadm:ПАРОЛЬ@servoc.mooo.com:443?flavor=anyconnect&secret=СЕКРЕТ
-openconnect://servadm:ПАРОЛЬ@servoc.mooo.com:443?СЕКРЕТ
+# 0. Минимум: адрес и учётные данные, больше ничего.
+openconnect://user:pass@vpn.example.com:443#Имя
+
+# 0a. Сертификат сервера самоподписанный:
+#     insecure=1 — разрешены ненадёжные сервера.
+openconnect://user:pass@vpn.example.com:443?insecure=1#Имя
 ```
 
-Сверка с CLI: `echo 'ПАРОЛЬ' | openconnect --protocol=anyconnect --user=servadm
---passwd-on-stdin 'https://servoc.mooo.com/?СЕКРЕТ'` должен подключаться. `401` в журнале
+Если на сервере включён камуфляж (`camouflage = true`), в ссылку добавляется секрет —
+так же, как он входит в URL сервера. Без секрета такой сервер ответит `401` ещё до проверки
+пароля, и в журнале ядра это будет выглядеть как неверный логин:
+
+```
+# 1. Секрет параметром — понятнее всего и безопасно при любых символах.
+openconnect://user:pass@vpn.example.com:443?secret=СЕКРЕТ
+
+# 2. Секрет и самоподписанный сертификат вместе.
+openconnect://user:pass@vpn.example.com:443?secret=СЕКРЕТ&insecure=1
+
+# 3. Голый ключ вместо secret= — так секрет стоит в URL сервера, https://host/?СЕКРЕТ.
+openconnect://user:pass@vpn.example.com:443?СЕКРЕТ
+```
+
+Сверка с CLI, без приложения:
+`echo 'ПАРОЛЬ' | openconnect --protocol=anyconnect --user=user
+--passwd-on-stdin 'https://vpn.example.com/?СЕКРЕТ'` должен подключаться. `401` в журнале
 ядра — не тот секрет или ссылка без него (сервер отвечает до проверки пароля);
 `unknown field "camouflage_secret"` — установлен APK, собранный до патча камуфляжа.
 
