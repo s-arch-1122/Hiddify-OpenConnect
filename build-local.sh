@@ -179,6 +179,11 @@ if [ ! -f "$VENDOR/go.mod" ] || ! grep -qs 'transport = &camouflageSecretRoundTr
   trap 'rm -rf "$STAGE"' EXIT
   cp -r "$SOURCE/." "$STAGE/"
   chmod -R u+w "$STAGE"
+  # hiddify-sing-box требует openconnect.PacketRearHeadroom (коммит upstream 7a7f321, есть
+  # только в ветке dev), а закреплённая ревизия взята из main
+  ( cd "$STAGE" && git apply --ignore-whitespace --check "$P/sing-openconnect-rear-headroom.patch" ) \
+    || die "патч sing-openconnect-rear-headroom не подходит к дереву из кэша"
+  ( cd "$STAGE" && git apply --ignore-whitespace "$P/sing-openconnect-rear-headroom.patch" )
   ( cd "$STAGE" && git apply --ignore-whitespace --check "$P/sing-openconnect-camouflage.patch" ) \
     || die "патч sing-openconnect-camouflage не подходит к дереву из кэша"
   ( cd "$STAGE" && git apply --ignore-whitespace "$P/sing-openconnect-camouflage.patch" )
