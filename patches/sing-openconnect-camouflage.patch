@@ -1,12 +1,10 @@
 diff --git a/options.go b/options.go
 --- a/options.go
 +++ b/options.go
-@@ -84,7 +84,10 @@
+@@ -84,7 +84,8 @@
  type ClientOptions struct {
  	Context                        context.Context
  	Server                         string
-+	// CamouflageSecret is the ocserv camouflage secret: a server with "camouflage = true"
-+	// rejects every request that does not carry the secret in its query string.
 +	CamouflageSecret               string
  	Flavor                         string
  	Username                       string
@@ -15,12 +13,24 @@ diff --git a/options.go b/options.go
 diff --git a/oidc.go b/oidc.go
 --- a/oidc.go
 +++ b/oidc.go
-@@ -123,6 +123,28 @@
+@@ -3,5 +3,7 @@
+ import (
++	"errors"
+ 	"io"
+ 	"net/http"
++	"net/url"
+ 	"strings"
+ 
+@@ -38,6 +38,64 @@
  func (c *Client) wrapHTTPTransport(transport http.RoundTripper) http.RoundTripper {
 +	if c.options.CamouflageSecret != "" {
-+		// a server with "camouflage = true" rejects a request whose query lacks the secret;
-+		// this is the one place where every client the library builds passes through
-+		transport = &camouflageSecretRoundTripper{base: transport, secret: c.options.CamouflageSecret}
++		// a server with "camouflage = true" rejects every request whose query lacks the
++		// secret; this is the one place every http.Client the library builds passes through
++		transport = &camouflageSecretRoundTripper{
++			base:   transport,
++			secret: c.options.CamouflageSecret,
++			host:   camouflageSecretHost(c.options.Server),
++		}
 +	}
  	if c.options.Token == nil || c.options.Token.Mode != TokenModeOIDC {
  		return transport
@@ -28,19 +38,186 @@ diff --git a/oidc.go b/oidc.go
  	return &oidcBearerRoundTripper{base: transport, token: c.options.Token.Secret}
  }
 +
-+// camouflageSecretRoundTripper appends the ocserv camouflage secret to the query of every
-+// outgoing request. The library builds several independent http.Clients (authentication, host
-+// scan, pinned), so the secret is added at the transport level, where all of them pass.
++// camouflageSecretRoundTripper appends the ocserv camouflage secret to the query of the
++// requests that go to the server itself: the secret is a URL prefix, so it is written to
++// the query exactly as the link carried it, and it never goes to any other host.
 +type camouflageSecretRoundTripper struct {
 +	base   http.RoundTripper
 +	secret string
++	host   string
 +}
 +
 +func (c *camouflageSecretRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
-+	if request.URL.RawQuery == "" {
-+		request.URL.RawQuery = c.secret
-+	} else {
-+		request.URL.RawQuery = request.URL.RawQuery + "&" + c.secret
++	if c.host != "" && !strings.EqualFold(request.URL.Hostname(), c.host) {
++		return c.base.RoundTrip(request)
 +	}
-+	return c.base.RoundTrip(request)
++	// a clone: the library reuses and retries the same request, and it must not be mutated
++	cloned := request.Clone(request.Context())
++	if cloned.URL.RawQuery == "" {
++		cloned.URL.RawQuery = c.secret
++	} else {
++		cloned.URL.RawQuery = cloned.URL.RawQuery + "&" + c.secret
++	}
++	response, err := c.base.RoundTrip(cloned)
++	if err != nil {
++		return nil, camouflageSecretHide(err, c.secret)
++	}
++	return response, nil
++}
++
++// camouflageSecretHide keeps the secret out of the error text: a *url.Error carries the
++// whole URL, query included, and that text reaches the app log.
++func camouflageSecretHide(err error, secret string) error {
++	var urlErr *url.Error
++	if !errors.As(err, &urlErr) || !strings.Contains(urlErr.URL, secret) {
++		return err
++	}
++	copied := *urlErr
++	copied.URL = strings.ReplaceAll(copied.URL, secret, "…")
++	return &copied
++}
++
++// camouflageSecretHost is the host of the server URL from the link: the only host the
++// secret belongs to.
++func camouflageSecretHost(server string) string {
++	parsed, err := url.Parse(server)
++	if err != nil {
++		return ""
++	}
++	return parsed.Hostname()
++}
+diff --git a/camouflage_secret_test.go b/camouflage_secret_test.go
+new file mode 100644
+--- /dev/null
++++ b/camouflage_secret_test.go
+@@ -0,0 +1,130 @@
++package openconnect
++
++import (
++	"context"
++	"errors"
++	"net/http"
++	"net/url"
++	"strings"
++	"testing"
++)
++
++// camouflageRecorder stands in for the real transport and remembers every URL it was given.
++type camouflageRecorder struct {
++	requests []string
++	failure  error
++}
++
++func (r *camouflageRecorder) RoundTrip(request *http.Request) (*http.Response, error) {
++	r.requests = append(r.requests, request.URL.String())
++	if r.failure != nil {
++		return nil, r.failure
++	}
++	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: request}, nil
++}
++
++func camouflageRequest(t *testing.T, target string) *http.Request {
++	t.Helper()
++	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
++	if err != nil {
++		t.Fatalf("build request for %s: %v", target, err)
++	}
++	return request
++}
++
++func camouflageRoundTrip(t *testing.T, transport http.RoundTripper, request *http.Request) {
++	t.Helper()
++	response, err := transport.RoundTrip(request)
++	if err != nil {
++		t.Fatalf("round trip to %s: %v", request.URL.Redacted(), err)
++	}
++	if err := response.Body.Close(); err != nil {
++		t.Fatalf("close body: %v", err)
++	}
++}
++
++// The secret belongs to the configured server: another host must not see it, and a request to
++// the server gets the secret added to whatever query it already carries.
++func TestCamouflageSecretIsSentToTheServerOnly(t *testing.T) {
++	recorder := &camouflageRecorder{}
++	transport := &camouflageSecretRoundTripper{base: recorder, secret: "s3cret", host: "vpn.example.com"}
++
++	camouflageRoundTrip(t, transport, camouflageRequest(t, "https://vpn.example.com/login?x=1"))
++	camouflageRoundTrip(t, transport, camouflageRequest(t, "https://vpn.example.com/"))
++	camouflageRoundTrip(t, transport, camouflageRequest(t, "https://cdn.example.net/file?y=2"))
++	camouflageRoundTrip(t, transport, camouflageRequest(t, "https://other.vpn.example.com/login"))
++
++	wanted := []string{
++		"https://vpn.example.com/login?x=1&s3cret",
++		"https://vpn.example.com/?s3cret",
++		"https://cdn.example.net/file?y=2",
++		"https://other.vpn.example.com/login",
++	}
++	if len(recorder.requests) != len(wanted) {
++		t.Fatalf("got %d requests, want %d", len(recorder.requests), len(wanted))
++	}
++	for index, want := range wanted {
++		if recorder.requests[index] != want {
++			t.Fatalf("request %d: got %q, want %q", index, recorder.requests[index], want)
++		}
++	}
++}
++
++// The library retries and reuses one request: the transport must not add the secret to it a
++// second time, and the caller's request must come back unchanged.
++func TestCamouflageSecretIsNotDoubledOnRetry(t *testing.T) {
++	recorder := &camouflageRecorder{}
++	transport := &camouflageSecretRoundTripper{base: recorder, secret: "s3cret", host: "vpn.example.com"}
++	request := camouflageRequest(t, "https://vpn.example.com/login")
++	for attempt := 0; attempt < 3; attempt++ {
++		camouflageRoundTrip(t, transport, request)
++	}
++	for _, got := range recorder.requests {
++		if strings.Count(got, "s3cret") != 1 {
++			t.Fatalf("the secret appears %d times in %q", strings.Count(got, "s3cret"), got)
++		}
++	}
++	if strings.Contains(request.URL.String(), "s3cret") {
++		t.Fatalf("the caller's request was modified: %q", request.URL.String())
++	}
++}
++
++// The secret is a URL prefix, so it goes out exactly as the link carried it: no decoding, no
++// re-encoding.
++func TestCamouflageSecretIsNotReencoded(t *testing.T) {
++	recorder := &camouflageRecorder{}
++	transport := &camouflageSecretRoundTripper{base: recorder, secret: "ab%2Bcd", host: "vpn.example.com"}
++	camouflageRoundTrip(t, transport, camouflageRequest(t, "https://vpn.example.com/login"))
++	if got := recorder.requests[0]; got != "https://vpn.example.com/login?ab%2Bcd" {
++		t.Fatalf("the secret was changed on the way: got %q", got)
++	}
++}
++
++// A *url.Error carries the whole URL, query included, and its text reaches the app log.
++func TestCamouflageSecretStaysOutOfTheErrorText(t *testing.T) {
++	recorder := &camouflageRecorder{failure: &url.Error{
++		Op:  "Get",
++		URL: "https://vpn.example.com/login?s3cret",
++		Err: errors.New("connection refused"),
++	}}
++	transport := &camouflageSecretRoundTripper{base: recorder, secret: "s3cret", host: "vpn.example.com"}
++	_, err := transport.RoundTrip(camouflageRequest(t, "https://vpn.example.com/login"))
++	if err == nil {
++		t.Fatal("an error from the transport must not be swallowed")
++	}
++	if strings.Contains(err.Error(), "s3cret") {
++		t.Fatalf("the secret is in the error text: %v", err)
++	}
++	if !strings.Contains(err.Error(), "connection refused") {
++		t.Fatalf("the error lost its cause: %v", err)
++	}
++}
++
++func TestCamouflageSecretHost(t *testing.T) {
++	if got := camouflageSecretHost("https://vpn.example.com:443/login"); got != "vpn.example.com" {
++		t.Fatalf("host of the server URL: got %q", got)
++	}
++	if got := camouflageSecretHost("https://[2001:db8::1]:443/"); got != "2001:db8::1" {
++		t.Fatalf("host of an IPv6 server URL: got %q", got)
++	}
 +}

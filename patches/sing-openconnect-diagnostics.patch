@@ -1,0 +1,133 @@
+diff --git a/cstp_client.go b/cstp_client.go
+index 470e8ce..7c87acf 100644
+--- a/cstp_client.go
++++ b/cstp_client.go
+@@ -305,6 +305,11 @@ func buildCSTPConnectRequest(
+ 		}
+ 	}
+ 	baseMTU, tunnelMTU := calculateCSTPRequestMTU(configuredBaseMTU, client.options.MTU, remoteAddress)
++	if client.options.Logger != nil {
++		client.options.Logger.DebugContext(client.options.Context, "CSTP request MTU: base ",
++			baseMTU, ", tunnel ", tunnelMTU, " (from base ", configuredBaseMTU,
++			", mtu ", client.options.MTU, ")")
++	}
+ 	for name, value := range map[string]string{
+ 		"server":         serverURL.Host,
+ 		"user agent":     userAgent,
+@@ -437,10 +442,19 @@ func parseCSTPResponse(
+ 	client *Client,
+ ) (cstpNegotiatedState, error) {
+ 	var result cstpNegotiatedState
++	if client.options.Logger != nil {
++		client.options.Logger.DebugContext(client.options.Context, "CSTP response MTU: server ",
++			headers.Get("X-CSTP-MTU"), ", base ", headers.Get("X-CSTP-Base-MTU"),
++			", link ", headers.Get("X-CSTP-Link-MTU"))
++	}
+ 	mtu, err := parsePositiveCSTPInteger(headers.Get("X-CSTP-MTU"), "X-CSTP-MTU")
+ 	if err != nil {
+ 		return result, err
+ 	}
++	if mtu > 0 && mtu < minimumIPv6MTU && client.options.Logger != nil {
++		client.options.Logger.DebugContext(client.options.Context, "tunnel MTU ", mtu,
++			" is below 1280")
++	}
+ 	if mtu > cstpMaximumMTU {
+ 		return result, E.Extend(ErrProtocolNotSupported, "X-CSTP-MTU exceeds wire limit: ", mtu, " > ", cstpMaximumMTU)
+ 	}
+diff --git a/dtls_rekey.go b/dtls_rekey.go
+index 28379ff..f6d9cf7 100644
+--- a/dtls_rekey.go
++++ b/dtls_rekey.go
+@@ -21,6 +21,9 @@ func (c *anyConnectDTLSChannel) timerLoop() {
+ 		case now := <-ticker.C:
+ 			err := c.processTimers(now)
+ 			if err != nil {
++				if c.negotiation.Logger != nil {
++					c.negotiation.Logger.DebugContext(c.ctx, "DTLS timer error: ", err)
++				}
+ 				c.terminate(err)
+ 				return
+ 			}
+diff --git a/dtls_session.go b/dtls_session.go
+index 5d26e4e..32eec8d 100644
+--- a/dtls_session.go
++++ b/dtls_session.go
+@@ -62,6 +62,12 @@ func (c *anyConnectDTLSChannel) Start() error {
+ 	c.started = true
+ 	c.access.Unlock()
+ 
++	if c.negotiation.Logger != nil {
++		c.negotiation.Logger.DebugContext(c.ctx, "DTLS channel starting: cipher suite ",
++			c.negotiation.CipherSuite, ", address ", c.negotiation.Address,
++			", MTU ", c.negotiation.MTU, ", minimum MTU ", c.negotiation.MinimumMTU,
++			", DPD ", c.negotiation.DPD, ", keepalive ", c.negotiation.Keepalive)
++	}
+ 	conn, err := c.connect()
+ 	if err != nil {
+ 		c.terminate(err)
+@@ -77,6 +83,10 @@ func (c *anyConnectDTLSChannel) Start() error {
+ 		c.terminate(err)
+ 		return err
+ 	}
++	if c.negotiation.Logger != nil {
++		c.negotiation.Logger.DebugContext(c.ctx, "DTLS MTU probe result: ", detectedMTU,
++			" of proposed ", c.negotiation.MTU, " (0 means no probe passed)")
++	}
+ 	if detectedMTU > 0 {
+ 		c.detectedMTU.Store(int64(detectedMTU))
+ 	}
+@@ -159,6 +169,10 @@ func (c *anyConnectDTLSChannel) writePacket(packet []byte) error {
+ 	}
+ 	n, err := conn.Write(packet)
+ 	if err != nil {
++		if c.negotiation.Logger != nil {
++			c.negotiation.Logger.DebugContext(c.ctx, "DTLS write error (", len(packet),
++				" bytes): ", err)
++		}
+ 		wrappedErr := E.Cause(err, "write DTLS packet")
+ 		c.terminate(wrappedErr)
+ 		return wrappedErr
+@@ -188,6 +202,9 @@ func (c *anyConnectDTLSChannel) readLoop() {
+ 		if err != nil {
+ 			packetBuffer.Release()
+ 			if c.ctx.Err() == nil && err != io.EOF {
++				if c.negotiation.Logger != nil {
++					c.negotiation.Logger.DebugContext(c.ctx, "DTLS read error: ", err)
++				}
+ 				c.terminate(E.Cause(err, "read DTLS packet"))
+ 			} else {
+ 				c.terminate(nil)
+@@ -244,6 +261,9 @@ func (c *anyConnectDTLSChannel) readLoop() {
+ }
+ 
+ func (c *anyConnectDTLSChannel) Close() error {
++	if c.negotiation.Logger != nil {
++		c.negotiation.Logger.DebugContext(c.ctx, "DTLS channel closed by the CSTP session")
++	}
+ 	c.terminate(nil)
+ 	c.waitGroup.Wait()
+ 	c.access.RLock()
+@@ -258,6 +278,10 @@ func (c *anyConnectDTLSChannel) Done() <-chan error {
+ 
+ func (c *anyConnectDTLSChannel) terminate(err error) {
+ 	c.doneOnce.Do(func() {
++		if c.negotiation.Logger != nil {
++			c.negotiation.Logger.DebugContext(c.ctx, "DTLS channel terminated: ",
++				anyConnectDTLSTerminateReason(err))
++		}
+ 		c.access.Lock()
+ 		c.ready.Store(false)
+ 		c.closed = true
+@@ -285,3 +309,12 @@ func (c *anyConnectDTLSChannel) terminate(err error) {
+ 		close(c.done)
+ 	})
+ }
++
++// anyConnectDTLSTerminateReason отличает штатное закрытие от закрытия по ошибке:
++// ocserv в обоих случаях видит close_notify и пишет одинаковую строку.
++func anyConnectDTLSTerminateReason(err error) string {
++	if err == nil {
++		return "closed without an error (graceful close_notify)"
++	}
++	return err.Error()
++}

@@ -1,0 +1,113 @@
+diff --git a/cstp_client.go b/cstp_client.go
+index 52a3e78..470e8ce 100644
+--- a/cstp_client.go
++++ b/cstp_client.go
+@@ -288,7 +288,23 @@ func buildCSTPConnectRequest(
+ 	serverURL := session.ServerURL
+ 	userAgent := anyConnectUserAgent(client)
+ 	localHostname := client.options.LocalHostname
+-	baseMTU, tunnelMTU := calculateCSTPRequestMTU(client.options.BaseMTU, client.options.MTU, remoteAddress)
++	configuredBaseMTU := client.options.BaseMTU
++	if configuredBaseMTU == 0 && session.ServerURL != nil {
++		probePort := session.ServerURL.Port()
++		if probePort == "" {
++			probePort = "443"
++		}
++		probeAddress := net.JoinHostPort(session.ServerURL.Hostname(), probePort)
++		if detected := detectEgressMTU(client.options.Context, client.options.Dialer, probeAddress); detected > 0 {
++			// автоопределение только снижает: объявлять больше штатных 1406 незачем,
++			// а на широком канале (Wi-Fi, 1500) это вернуло бы нас к исходным 1406
++			if detected > int(cstpDefaultBaseMTU) {
++				detected = int(cstpDefaultBaseMTU)
++			}
++			configuredBaseMTU = uint32(detected)
++		}
++	}
++	baseMTU, tunnelMTU := calculateCSTPRequestMTU(configuredBaseMTU, client.options.MTU, remoteAddress)
+ 	for name, value := range map[string]string{
+ 		"server":         serverURL.Host,
+ 		"user agent":     userAgent,
+diff --git a/mtu_egress_linux.go b/mtu_egress_linux.go
+new file mode 100644
+index 0000000..72508d2
+--- /dev/null
++++ b/mtu_egress_linux.go
+@@ -0,0 +1,57 @@
++//go:build linux || android
++
++package openconnect
++
++import (
++	"context"
++	"net"
++	"syscall"
++
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// detectEgressMTU спрашивает у ядра MTU интерфейса, через который уйдут UDP-датаграммы
++// до сервера: именно по нему ядро решает, влезет ли датаграмма, и при отказе sendto
++// возвращает EMSGSIZE — в журнале приложения это "write DTLS packet: write udp ...
++// write: message too long", после чего канал закрывается и поднимается заново.
++// 0 означает "не удалось узнать" — тогда остаётся поведение по умолчанию.
++func detectEgressMTU(ctx context.Context, dialer N.Dialer, address string) int {
++	var conn net.Conn
++	if dialer != nil {
++		if dialed, err := dialer.DialContext(ctx, N.NetworkUDP, M.ParseSocksaddr(address)); err == nil {
++			conn = dialed
++		}
++	}
++	if conn == nil {
++		dialed, err := net.Dial("udp", address)
++		if err != nil {
++			return 0
++		}
++		conn = dialed
++	}
++	defer conn.Close()
++	systemConn, ok := conn.(syscall.Conn)
++	if !ok {
++		return 0
++	}
++	rawConn, err := systemConn.SyscallConn()
++	if err != nil {
++		return 0
++	}
++	mtu := 0
++	if controlErr := rawConn.Control(func(fd uintptr) {
++		// Сокет может быть и IPv4, и IPv6: у каждого свой ключ MTU. Сети
++		// операторов часто IPv6-only с NAT64, поэтому второй вариант нужен.
++		if value, getsockoptErr := syscall.GetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_MTU); getsockoptErr == nil && value > 0 {
++			mtu = value
++			return
++		}
++		if value, getsockoptErr := syscall.GetsockoptInt(int(fd), syscall.IPPROTO_IPV6, syscall.IPV6_MTU); getsockoptErr == nil && value > 0 {
++			mtu = value
++		}
++	}); controlErr != nil {
++		return 0
++	}
++	return mtu
++}
+diff --git a/mtu_egress_other.go b/mtu_egress_other.go
+new file mode 100644
+index 0000000..f7b041f
+--- /dev/null
++++ b/mtu_egress_other.go
+@@ -0,0 +1,15 @@
++//go:build !linux && !android
++
++package openconnect
++
++import (
++	"context"
++
++	N "github.com/sagernet/sing/common/network"
++)
++
++// detectEgressMTU — возможность Linux и Android; на остальных системах базовый MTU
++// берётся из согласования, как и раньше.
++func detectEgressMTU(ctx context.Context, dialer N.Dialer, address string) int {
++	return 0
++}

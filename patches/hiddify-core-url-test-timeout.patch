@@ -1,0 +1,50 @@
+diff --git a/hiddify-core/v2/config/builder.go b/hiddify-core/v2/config/builder.go
+--- a/hiddify-core/v2/config/builder.go
++++ b/hiddify-core/v2/config/builder.go
+@@ -444,6 +444,13 @@
+ 				VerifyIPv6:     ipv6ForClients(hopt.IPv6Mode),
+ 				Interval:       badoption.Duration(hopt.URLTestInterval.Duration()),
+ 				DebounceWindow: badoption.Duration(time.Millisecond * 500),
++				// An OpenConnect proxy answers a URL test only after a TLS login and the CSTP
++				// negotiation; the 5 s default cuts that short and the proxy is recorded as
++				// dead. The delay a test reports is capped by the 16-bit timeout sentinel
++				// (monitoring.TimeoutDelay, 65535), so maxPing cannot lengthen a test: the
++				// timeout is the knob. Tests run concurrently, so a dead proxy that is found
++				// dead 20 s later does not hold up the others.
++				URLTestTimeout: badoption.Duration(time.Second * 20),
+ 				IdleTimeout:    badoption.Duration(hopt.URLTestInterval.Duration().Nanoseconds() * 3),
+ 			},
+ 		}
+diff --git a/hiddify-core/v2/hcore/kit_connectivity_test.go b/hiddify-core/v2/hcore/kit_connectivity_test.go
+new file mode 100644
+--- /dev/null
++++ b/hiddify-core/v2/hcore/kit_connectivity_test.go
+@@ -0,0 +1,28 @@
++package hcore
++
++import (
++	"testing"
++
++	"github.com/sagernet/sing-box/common/monitoring"
++)
++
++// A URL test that failed is recorded as monitoring.TimeoutDelay, the top of a uint16. Both
++// pingAlive and pingTimedOut compare that number with maxPing, so a maxPing above the sentinel
++// turns every dead proxy into a live one and makes CoreStates_NO_AVAILABLE_PROXIES
++// unreachable: r29 raised it to 180000 and got exactly that. These checks hold for any value
++// upstream picks, so a later edit of the constant is caught here.
++func TestPingLimitStaysBelowTheTimeoutSentinel(t *testing.T) {
++	timeout := int32(monitoring.TimeoutDelay)
++	if pingAlive(timeout) {
++		t.Fatalf("a failed test (%d) counts as alive: maxPing is %d", timeout, maxPing)
++	}
++	if !pingTimedOut(timeout) {
++		t.Fatalf("a failed test (%d) does not count as timed out: maxPing is %d", timeout, maxPing)
++	}
++	if !pingAlive(maxPing - 1) {
++		t.Fatalf("a delay just under maxPing (%d) must count as alive", maxPing-1)
++	}
++	if pingAlive(0) {
++		t.Fatal("a zero delay means no measurement yet and must not count as alive")
++	}
++}

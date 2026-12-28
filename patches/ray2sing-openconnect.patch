@@ -26,7 +26,7 @@ diff --git a/ray2sing/h_openconnect_test.go b/ray2sing/h_openconnect_test.go
 new file mode 100644
 --- /dev/null
 +++ b/ray2sing/h_openconnect_test.go
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,135 @@
 +package ray2sing
 +
 +import (
@@ -122,6 +122,38 @@ new file mode 100644
 +	require.NoError(t, err)
 +	require.Equal(t, "s3cret-demo", hOpenConnect(t, endpoint).CamouflageSecret)
 +
++	// a base64 secret ends with '=', hex is lowercase only: both are secrets, not options
++	for _, secret := range []string{"YWJjZA==", "a1b2c3d4"} {
++		endpoint, err = OpenConnectSingbox("openconnect://vpn.example.com/?" + secret)
++		require.NoError(t, err)
++		require.Equal(t, secret, hOpenConnect(t, endpoint).CamouflageSecret)
++	}
++
++	// the secret goes on the wire as written: decoding would change it
++	endpoint, err = OpenConnectSingbox("openconnect://vpn.example.com/?secret=ab%2Bcd")
++	require.NoError(t, err)
++	require.Equal(t, "ab%2Bcd", hOpenConnect(t, endpoint).CamouflageSecret)
++
++	// a typo of an option is an error and it does not carry the link back
++	_, err = OpenConnectSingbox("openconnect://user:sup3r@vpn.example.com?no_upd")
++	require.Error(t, err)
++	require.Contains(t, err.Error(), "unknown option")
++	require.NotContains(t, err.Error(), "no_upd", "the token itself may be the secret")
++	require.NotContains(t, err.Error(), "sup3r")
++	require.NotContains(t, err.Error(), "vpn.example.com")
++
++	// a secret that looks like a misspelled option must not come back in the error text
++	_, err = OpenConnectSingbox("openconnect://vpn.example.com/?mysecret")
++	require.Error(t, err)
++	require.Contains(t, err.Error(), "unknown option")
++	require.NotContains(t, err.Error(), "mysecret")
++
++	// a link that cannot be parsed must not repeat itself back: url.Parse would put the
++	// whole link, password included, into the message
++	_, err = OpenConnectSingbox("openconnect://user:sup3rs3cret@[bad host:443")
++	require.Error(t, err)
++	require.NotContains(t, err.Error(), "sup3rs3cret")
++
 +	// a known bare flag is not the secret
 +	endpoint, err = OpenConnectSingbox("openconnect://vpn.example.com?no_udp&pfs")
 +	require.NoError(t, err)
@@ -134,7 +166,7 @@ diff --git a/ray2sing/openconnect.go b/ray2sing/openconnect.go
 new file mode 100644
 --- /dev/null
 +++ b/ray2sing/openconnect.go
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,270 @@
 +package ray2sing
 +
 +import (
@@ -186,28 +218,47 @@ new file mode 100644
 +// openConnectOptionNames lists every key the link understands, so that a bare key in the query
 +// is read as the camouflage secret rather than as a mistyped option.
 +var openConnectOptionNames = map[string]bool{
-+	"username": true, "user": true,
-+	"password": true, "pass": true,
-+	"flavor": true, "protocol": true,
-+	"group": true, "authgroup": true, "auth_group": true,
-+	"cookie": true,
-+	"user_agent": true, "os": true, "hostname": true,
-+	"sni": true, "server_name": true, "peer": true,
-+	"insecure": true, "allowInsecure": true,
-+	"fingerprint": true, "pin": true,
-+	"no_udp": true, "noudp": true,
-+	"pfs": true,
-+	"ipv6_off": true, "no_ipv6": true,
-+	"mtu": true,
-+	"bmtu": true, "base_mtu": true, "baseMTU": true,
-+	"secret": true, "camouflage": true, "camouflage_secret": true,
++	"allowInsecure":     true,
++	"auth_group":        true,
++	"authgroup":         true,
++	"baseMTU":           true,
++	"base_mtu":          true,
++	"bmtu":              true,
++	"camouflage":        true,
++	"camouflage_secret": true,
++	"cookie":            true,
++	"fingerprint":       true,
++	"flavor":            true,
++	"group":             true,
++	"hostname":          true,
++	"insecure":          true,
++	"ipv6_off":          true,
++	"mtu":               true,
++	"no_ipv6":           true,
++	"no_udp":            true,
++	"noudp":             true,
++	"os":                true,
++	"pass":              true,
++	"password":          true,
++	"peer":              true,
++	"pfs":               true,
++	"pin":               true,
++	"protocol":          true,
++	"secret":            true,
++	"server_name":       true,
++	"sni":               true,
++	"user":              true,
++	"user_agent":        true,
++	"username":          true,
 +}
 +
 +// OpenConnectSingbox reads an openconnect:// link.
 +func OpenConnectSingbox(link string) (*T.Endpoint, error) {
 +	u, err := url.Parse(strings.TrimSpace(link))
 +	if err != nil {
-+		return nil, fmt.Errorf("openconnect link: %w", err)
++		// url.Parse puts the whole link, password included, into the error, and that error
++		// reaches the app log: report the fact, not the text
++		return nil, fmt.Errorf("openconnect link: not a valid URL — check the user, the password and the escaping of +, &, %%, # and =")
 +	}
 +	if u.Scheme != "openconnect" {
 +		return nil, fmt.Errorf("openconnect link: not an openconnect:// link")
@@ -286,18 +337,29 @@ new file mode 100644
 +		}
 +	}
 +
-+	// a server with "camouflage = true" in ocserv.conf accepts the client only at
-+	// https://host/?secret, and the endpoint appends the secret to every request it sends
-+	opts.CamouflageSecret = firstNonEmpty(query.Get("secret"), query.Get("camouflage"), query.Get("camouflage_secret"))
++	// a server with "camouflage = true" in ocserv.conf accepts the client only at an URL whose
++	// query starts with its camouflage_secret string. The secret is a URL prefix: it is taken
++	// from the link exactly as written and goes on the wire unchanged. Decoding it would turn
++	// "ab+cd" into "ab cd" and "a%26b%23c" into a query broken in two.
++	opts.CamouflageSecret = openConnectRawQueryValue(u.RawQuery, "secret", "camouflage", "camouflage_secret")
 +	if opts.CamouflageSecret == "" {
 +		for _, part := range strings.Split(u.RawQuery, "&") {
-+			if part == "" || strings.ContainsRune(part, '=') {
++			if part == "" {
 +				continue
 +			}
-+			if key, err := url.QueryUnescape(part); err == nil && !openConnectOptionNames[key] {
-+				opts.CamouflageSecret = key
-+				break
++			key, _, _ := strings.Cut(part, "=")
++			if openConnectOptionNames[key] {
++				continue // a known option, read above
 +			}
++			// a bare token that differs from a known option by a letter or two is a typo:
++			// silently taking it for the secret would send every request without one
++			if nearest, isTypo := openConnectNearestOptionName(key); isTypo {
++				// neither the token nor its value goes into the text: it is the secret, and the
++				// text goes to the app log
++				return nil, fmt.Errorf("openconnect link: unknown option — did you mean %q? To pass the ocserv camouflage secret, write it as secret=<value>", nearest)
++			}
++			opts.CamouflageSecret = part
++			break
 +		}
 +	}
 +
@@ -306,6 +368,57 @@ new file mode 100644
 +		name = u.Hostname()
 +	}
 +	return &T.Endpoint{Type: C.TypeOpenConnect, Tag: name, Options: opts}, nil
++}
++
++// openConnectRawQueryValue returns the value of a query option exactly as it is written in the
++// link, without URL decoding: the camouflage secret is a URL prefix and must reach the server
++// character for character.
++func openConnectRawQueryValue(rawQuery string, keys ...string) string {
++	for _, part := range strings.Split(rawQuery, "&") {
++		key, value, found := strings.Cut(part, "=")
++		if !found {
++			continue
++		}
++		for _, wanted := range keys {
++			if key == wanted {
++				return value
++			}
++		}
++	}
++	return ""
++}
++
++// openConnectNearestOptionName finds the option name closest to a token: a token one or two
++// letters away from a known option is a typo, not a secret.
++func openConnectNearestOptionName(token string) (string, bool) {
++	best := ""
++	bestDistance := 3
++	for name := range openConnectOptionNames {
++		if distance := openConnectEditDistance(token, name); distance < bestDistance {
++			best, bestDistance = name, distance
++		}
++	}
++	return best, best != ""
++}
++
++func openConnectEditDistance(a string, b string) int {
++	previous := make([]int, len(b)+1)
++	current := make([]int, len(b)+1)
++	for j := range previous {
++		previous[j] = j
++	}
++	for i := 1; i <= len(a); i++ {
++		current[0] = i
++		for j := 1; j <= len(b); j++ {
++			cost := 1
++			if a[i-1] == b[j-1] {
++				cost = 0
++			}
++			current[j] = min(previous[j]+1, current[j-1]+1, previous[j-1]+cost)
++		}
++		previous, current = current, previous
++	}
++	return previous[len(b)]
 +}
 +
 +// openConnectBool reads a switch of the link: a bare key with no value ("?no_udp"), or
