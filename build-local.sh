@@ -129,10 +129,26 @@ test -f "$APP/hiddify-core/ray2sing/ray2sing/openconnect.go" \
   || die "после применения патчей нет ray2sing/openconnect.go"
 # пороги пинга: провал теста пишется числом 65535, maxPing выше него делает мёртвый прокси
 # живым. Тест кладётся патчем ядра; здесь он выполняется, если есть go (он и так нужен).
+# Родные тесты v2/hcore в этом дереве не собираются (keep_top_test.go ссылается на
+# hotReloadSettings, freeTCPPort, socks, profile, которых для linux нет), поэтому на время
+# прогона они откладываются в сторону и возвращаются на место после него.
 if command -v go >/dev/null; then
-  ( cd "$APP/hiddify-core" && go test ./v2/hcore \
-      -run 'TestPingLimitStaysBelowTheTimeoutSentinel' -count=1 -ldflags='-checklinkname=0' ) \
-    || die "тест порогов пинга в hiddify-core/v2/hcore не прошёл"
+  stash="$(mktemp -d)"
+  for f in "$APP"/hiddify-core/v2/hcore/*_test.go; do
+    case "$f" in
+      */kit_connectivity_test.go) ;;
+      *) mv "$f" "$stash/" ;;
+    esac
+  done
+  if ( cd "$APP/hiddify-core" && go test ./v2/hcore \
+      -run 'TestPingLimitStaysBelowTheTimeoutSentinel' -count=1 -ldflags='-checklinkname=0' ); then
+    mv "$stash"/*_test.go "$APP/hiddify-core/v2/hcore/" 2>/dev/null || true
+    rmdir "$stash" 2>/dev/null || true
+  else
+    mv "$stash"/*_test.go "$APP/hiddify-core/v2/hcore/" 2>/dev/null || true
+    rmdir "$stash" 2>/dev/null || true
+    die "тест порогов пинга в hiddify-core/v2/hcore не прошёл"
+  fi
 fi
 
 say "Камуфляж ocserv: патч sing-box и вендоринг sing-openconnect"
