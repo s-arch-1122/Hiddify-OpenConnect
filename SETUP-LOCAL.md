@@ -197,6 +197,8 @@ chmod +x build-local.sh
 ```bash
 WORK=$HOME/hiddify-build ./build-local.sh    # куда клонировать (по умолчанию ./.build)
 REF=v5.9.14 ./build-local.sh                 # другой тег
+LOCAL_VERSION=1.6 ./build-local.sh           # другой наш номер сборки (по умолчанию 1.6)
+SING_OPENCONNECT_VERSION= ./build-local.sh   # взять sing-openconnect из пина форка, а не из env
 ```
 
 Что происходит по фазам (по строкам `==>` в логе):

@@ -14,6 +14,7 @@
 # Использование:
 #   ./build-local.sh                  # тег v5.9.15, debug-подпись, все ABI
 #   REF=v5.9.14 ./build-local.sh      # другой тег
+#   LOCAL_VERSION=1.6 ./build-local.sh  # другой наш номер сборки (по умолчанию 1.6)
 #   WORK=$HOME/hiddify-build ./build-local.sh
 #
 # Результат: out/*.apk и out/SHA256SUMS (имена файлов в нём без путей, поэтому
@@ -24,6 +25,15 @@
 set -euo pipefail
 
 REF="${REF:-v5.9.15}"
+# Наш собственный номер сборки: в приложении и в именах артефактов он идёт в
+# скобках после основной версии — «5.9.15 (1.6)». Основная версия — это REF
+# (тег hiddify-app), локальная — наша. В workflow то же значение лежит в env
+# LOCAL_VERSION; меняется в этих двух местах.
+LOCAL_VERSION="${LOCAL_VERSION:-1.6}"
+# Ревизия sing-openconnect. Пусто — та, что закреплена в go.mod hiddify-sing-box;
+# здесь — коммит upstream на 13 коммитов новее (см. комментарий в workflow).
+# Меняете значение — локальная сборка сама перевендорит библиотеку.
+SING_OPENCONNECT_VERSION="${SING_OPENCONNECT_VERSION:-89c742e0821531676bad77d32587031b117f4351}"
 FLUTTER_VERSION="${FLUTTER_VERSION:-3.38.5}"
 NDK_VERSION="${NDK_VERSION:-28.2.13676358}"
 WORK="${WORK:-$PWD/.build}"
@@ -106,15 +116,24 @@ apply_once() { # $1 = репозиторий, $2 = файл патча, $3 = н�
 apply_once "$APP" "$P/hiddify-app-openconnect.patch"
 apply_once "$APP/hiddify-core/ray2sing" "$P/ray2sing-openconnect.patch"
 # пути в патче ядра начинаются с hiddify-core/v2/, то есть с корня репозитория app: патч
-# накладывается из самого app без --directory. Вариант "из hiddify-core с --directory=hiddify-core"
-# git склеивает в app/hiddify-core/hiddify-core/v2/hcore/connectivity.go — "No such file or directory"
-APPLY_FLAGS=--unidiff-zero apply_once "$APP" "$P/hiddify-core-ping-threshold.patch"
-grep -qs 'maxPing     = 180000' "$APP/hiddify-core/v2/hcore/connectivity.go" \
-  || die "патч порога задержки ядра не применился"
-grep -qs 'IdleTimeout:    badoption.Duration(time.Hour)' "$APP/hiddify-core/v2/config/builder.go" \
-  || die "патч таймаута простоя ядра не применился"
+# накладывается из самого app без --directory.
+# Таймаут URL-теста: 5 с по умолчанию мало OpenConnect (TLS-логин + согласование CSTP), и
+# рабочий прокси записывался мёртвым. Задержка в ядре — 16-битная (monitoring.TimeoutDelay
+# = 65535), поэтому maxPing её не растягивает: рычаг именно таймаут теста.
+apply_once "$APP" "$P/hiddify-core-url-test-timeout.patch"
+grep -qs 'URLTestTimeout: badoption.Duration(time.Second \* 20)' "$APP/hiddify-core/v2/config/builder.go" \
+  || die "патч таймаута URL-теста ядра не применился"
+grep -qs 'maxPing     = 65000' "$APP/hiddify-core/v2/hcore/connectivity.go" \
+  || die "maxPing должен остаться 65000: провал теста — 65535, и всё выше читается как живой пинг"
 test -f "$APP/hiddify-core/ray2sing/ray2sing/openconnect.go" \
   || die "после применения патчей нет ray2sing/openconnect.go"
+# пороги пинга: провал теста пишется числом 65535, maxPing выше него делает мёртвый прокси
+# живым. Тест кладётся патчем ядра; здесь он выполняется, если есть go (он и так нужен).
+if command -v go >/dev/null; then
+  ( cd "$APP/hiddify-core" && go test ./v2/hcore \
+      -run 'TestPingLimitStaysBelowTheTimeoutSentinel' -count=1 -ldflags='-checklinkname=0' ) \
+    || die "тест порогов пинга в hiddify-core/v2/hcore не прошёл"
+fi
 
 say "Камуфляж ocserv: патч sing-box и вендоринг sing-openconnect"
 SING_BOX="$APP/hiddify-core/hiddify-sing-box"
@@ -133,7 +152,16 @@ fi
 # секрет подмешивается в query каждого HTTP-запроса на уровне RoundTripper внутри
 # wrapHTTPTransport — через эту функцию проходят все клиенты библиотеки (аутентификация,
 # host scan, pinned), тогда как сам c.httpClient запросы не отправляет.
-if [ ! -f "$VENDOR/go.mod" ] || ! grep -qs 'transport = &camouflageSecretRoundTripper' "$VENDOR/oidc.go"; then
+# какую ревизию библиотеки хотим и какая уже лежит в дереве
+want_rev="${SING_OPENCONNECT_VERSION:-default}"
+have_rev="$(cat "$VENDOR/.kit-sing-openconnect-rev" 2>/dev/null || true)"
+if [ ! -f "$VENDOR/go.mod" ] || ! grep -qs 'transport = &camouflageSecretRoundTripper' "$VENDOR/oidc.go" \
+   || [ "$want_rev" != "$have_rev" ]; then
+  if [ "$want_rev" != "default" ]; then
+    say "sing-openconnect: запрошена ревизия $want_rev"
+    ( cd "$APP/hiddify-core" && GOFLAGS=-mod=mod go get "github.com/sagernet/sing-openconnect@$want_rev" ) \
+      || die "не удалось получить sing-openconnect@$want_rev (нужна сеть и Go)"
+  fi
   SOURCE="$( cd "$APP/hiddify-core" && go list -m -f '{{.Dir}}' github.com/sagernet/sing-openconnect 2>/dev/null || true )"
   if [ -z "$SOURCE" ] || [ ! -f "$SOURCE/go.mod" ]; then
     ( cd "$APP/hiddify-core" && go mod download github.com/sagernet/sing-openconnect >/dev/null 2>&1 || true )
@@ -168,15 +196,33 @@ if [ ! -f "$VENDOR/go.mod" ] || ! grep -qs 'transport = &camouflageSecretRoundTr
     || die "патч sing-openconnect-dtls-mtu не подходит к дереву из кэша"
   ( cd "$STAGE" && git apply --ignore-whitespace "$P/sing-openconnect-dtls-mtu.patch" )
   grep -qs 'found := false' "$STAGE/dtls_mtu.go" || die "вендоренный sing-openconnect без правки DTLS/MTU"
-  # сервер не может отличить ошибку чтения от ошибки записи, истечения DPD и штатного
-  # закрытия: одна и та же строка close_notify. Эта правка пишет причину в лог ядра.
-  python3 "$P/sing-openconnect-dtls-logging.py" "$STAGE" \
-    || die "не удалось вставить диагностику DTLS в дерево sing-openconnect"
+  # Два патча, строго в этом порядке. Первый — единственная правка поведения: без bmtu= в
+  # ссылке базовый MTU берётся у ядра (IP_MTU / IPV6_MTU) вместо 1406 и никогда не больше
+  # 1406. Второй — только журнал: все выходы из DTLS, числа MTU и порог IPv6 (debug).
+  ( cd "$STAGE" && git apply --ignore-whitespace --check "$P/sing-openconnect-auto-mtu.patch" ) \
+    || die "патч sing-openconnect-auto-mtu не подходит к дереву из кэша"
+  ( cd "$STAGE" && git apply --ignore-whitespace "$P/sing-openconnect-auto-mtu.patch" )
+  grep -qs 'detectEgressMTU' "$STAGE/cstp_client.go" \
+    || die "вендоренный sing-openconnect без автоопределения MTU"
+  ( cd "$STAGE" && git apply --ignore-whitespace --check "$P/sing-openconnect-diagnostics.patch" ) \
+    || die "патч sing-openconnect-diagnostics не подходит к дереву из кэша"
+  ( cd "$STAGE" && git apply --ignore-whitespace "$P/sing-openconnect-diagnostics.patch" )
   grep -qs 'DTLS channel terminated' "$STAGE/dtls_session.go" \
     || die "диагностика DTLS не вставилась"
+  # те же проверки, что в CI: форматирование, go vet и тесты пакета. go нужен и так —
+  # без него локальная сборка ядра не соберётся.
+  if command -v gofmt >/dev/null && command -v go >/dev/null; then
+    test -z "$(gofmt -l "$STAGE"/*.go)" \
+      || die "gofmt нашёл неотформатированные файлы в sing-openconnect: $(gofmt -l "$STAGE"/*.go | tr '\n' ' ')"
+    ( cd "$STAGE" && go vet . ) || die "go vet не прошёл в sing-openconnect"
+    ( cd "$STAGE" && go test -count=1 . ) || die "тесты sing-openconnect не прошли"
+  else
+    say "go/gofmt не найдены — проверки sing-openconnect (gofmt, go vet, go test) пропущены"
+  fi
   mkdir -p "$SING_BOX/replace"
   rm -rf "$VENDOR"
   cp -r "$STAGE" "$VENDOR"
+  printf '%s\n' "$want_rev" > "$VENDOR/.kit-sing-openconnect-rev"
   rm -rf "$STAGE"
   trap - EXIT
   say "вендоренный sing-openconnect пропатчен"
@@ -278,7 +324,7 @@ say "Ядро из исходников поверх предсобранног�
   unzip -l android/app/libs/hiddify-core.aar | sed -n '1,20p'
   markers="$(unzip -p android/app/libs/hiddify-core.aar | strings | grep -c 'camouflage_secret' || true)"
   [ "${markers:-0}" -gt 0 ] \
-    || say "ВНИМАНИЕ: в ядре нет camouflage_secret — секрет камуфляжа не дойдёт до сервера"
+    || die "в ядре нет camouflage_secret — каждый запрос ушёл бы без секрета"
 )
 
 say "Иконка Eclipse"
@@ -310,6 +356,27 @@ say "Иконка Eclipse"
   find "$DST" -name 'ic_launcher_foreground.*' -path '*/drawable*' | grep -q . \
     || die "R.drawable.ic_launcher_foreground не определён — BoxService.kt не соберётся"
   say "иконки на месте: $(find "$DST" -name 'ic_launcher*' | wc -l) файлов"
+)
+
+say "Наш номер сборки в версии приложения"
+# android/app/build.gradle берёт versionName из flutterVersionName, то есть из
+# version в pubspec.yaml — это ровно тег hiddify-app. Дописываем в скобках свой
+# номер. pubspec не трогаем: скобки в его version недопустимы, а тут можно, и
+# строка видна и в «О приложении», и в настройках Android.
+(
+  cd "$APP"
+  gradle=android/app/build.gradle
+  [ -f "$gradle" ] || die "$gradle не найден"
+  want="versionName flutterVersionName + \" ($LOCAL_VERSION)\""
+  if grep -Fq "$want" "$gradle"; then
+    say "номер уже стоит: $want"
+  else
+    grep -Eq '^[[:space:]]*versionName flutterVersionName([[:space:]]|$)' "$gradle" \
+      || die "в $gradle нет строки 'versionName flutterVersionName' — upstream её переписал"
+    sed -i -E "s|^([[:space:]]*)versionName flutterVersionName.*\$|\1$want|" "$gradle"
+    grep -Fq "$want" "$gradle" || die "versionName не пропатчился"
+  fi
+  grep -n 'versionName' "$gradle"
 )
 
 say "Сборка APK"

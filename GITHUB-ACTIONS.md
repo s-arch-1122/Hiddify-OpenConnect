@@ -72,7 +72,8 @@ patches/hiddify-app-openconnect.patch
 patches/ray2sing-openconnect.patch
 patches/hiddify-sing-box-camouflage.patch
 patches/sing-openconnect-camouflage.patch
-patches/hiddify-core-ping-threshold.patch
+patches/hiddify-core-url-test-timeout.patch
+fork/make-fork.sh
 logo/android/mipmap-anydpi-v26/ic_launcher.xml
 logo/android/mipmap-xxxhdpi/ic_launcher.png
 README.md
@@ -186,10 +187,14 @@ gh run watch
 | `has no OpenConnectEndpointOptions in option/openconnect.go` | то же, но по опциям | то же |
 | `has no constant/proxy.go` | файлы форка переименованы | сообщите мне — поправлю проверку и патч |
 | `Unable to determine Flutter version for channel: prod` | `subosito/flutter-action` берёт канал Flutter из переменной окружения `CHANNEL`, а она была занята под `make`-канал приложения; к тому же ` @v2` тянет свежую 2.4x вместо запиненной upstream 2.21.0 | в актуальной версии `CHANNEL` передаётся только в командную строку `make`, а экшен запинен на `fd55f4c… # v2.21.0`; обновите файл и запустите новый Run workflow |
+| сборка падает на `go get` / `go mod download` после обновления sing-openconnect | новой ревизии библиотеки нужны более свежие зависимости (`pion/dtls/v3`, `x/net`, `x/crypto`), и модуль форка их не принимает | в файле обнулите `SING_OPENCONNECT_VERSION: ""` и запустите новый Run workflow — сборка вернётся к ревизии, закреплённой форком `29757281`; пришлите первую ошибку `go get`, подберу совместимую ревизию |
 | `--- FAIL` в тестах конвертера | патч не сошёлся по смыслу | пришлите вывод теста, разберу |
 | `the sing-openconnect DTLS MTU patch did not apply` | в новой ревизии `sing-openconnect` переписали `dtls_mtu.go`: сместились константы пробы или её тело | пришлите вывод `git apply` — пересоберу патч под эту ревизию. Сборка без него не пойдёт: маркер-проверка `found := false` не даст молча собрать непропатченное дерево |
-| `upstream rewrote this function and the diagnostic edit must be rebuilt` | в `sing-openconnect` переписали `dtls_session.go` / `dtls_rekey.go` / `dtls_mtu.go`, якоря скрипта диагностики не сошлись | пришлите вывод шага: пересоберу якоря под новую ревизию. Дерево при этом не портится — скрипт проверяет якорь до записи |
-| в журнале приложения `write DTLS packet: … write: message too long` | `EMSGSIZE`: датаграмма DTLS больше MTU канала. Клиент объявляет серверу 1406, сервер считает data MTU 1340, мобильная сеть такие пакеты не пропускает | добавьте в ссылку `&bmtu=1280` (раздел 6e в `BUILD-REPORT.md`); серверный `mtu` менять не нужно |
+| `the sing-openconnect auto MTU patch did not apply` / `the sing-openconnect diagnostics patch did not apply` | в `sing-openconnect` переписали `dtls_session.go`, `dtls_rekey.go` или `cstp_client.go`, патчи кита не сошлись | пришлите вывод шага: пересоберу патчи под новую ревизию. Дерево при этом не портится — перед наложением идёт `git apply --check` |
+| `unknown option "no_upd", did you mean "no_udp"?` | опечатка в параметре ссылки; раньше такой голый ключ молча становился секретом камуфляжа | исправьте имя параметра или напишите секрет явно: `?secret=…` |
+| `camouflage_secret is not in the core aar` | ядро собралось без правки камуфляжа, каждый запрос ушёл бы без секрета | сборка теперь останавливается здесь; пришлите лог шага «Build the Go core from source over the prebuilt one» |
+| `maxPing must stay 65000` | в ядро вернулась правка `maxPing` из r29; она делала мёртвые прокси живыми (провал теста — это 65535) | уберите правку `connectivity.go`, патч кита её больше не трогает |
+| в журнале приложения `write DTLS packet: … write: message too long` | `EMSGSIZE`: датаграмма DTLS больше MTU канала. С r29 клиент сам берёт MTU интерфейса у ядра (`IP_MTU`) и объявляет его серверу вместо 1406 — на канале 1280 это data MTU 1214 и датаграмма 1256 байт | если строка всё же есть, пришлите две соседние строки журнала: `egress MTU detected: …` (или её отсутствие) и `CSTP request MTU: …`. Ручной запасной путь — `&bmtu=1280` в ссылке (раздел 6e в `BUILD-REPORT.md`), он главнее автоопределения |
 | в журнале ocserv повторяются пары `setting up DTLS-PSK connection` / `Client closed DTLS session gracefully` | клиент не удерживает DTLS-канал (в r23 и раньше — проба MTU с окном 50 мс закрывала канал) | поставить APK r24 и проверить `occtl show users`: у пользователя транспорт должен быть `DTLS`, а не `TLS`. Если цикл остался — пришлите лог ядра приложения с включённым debug, добавлю логирование причины закрытия |
 | `main module (github.com/hiddify/hiddify-core) does not contain package …/ray2sing` | исполняется старая копия workflow: шаг запускается из `hiddify-core`, где вложенный модуль `ray2sing` не виден | в файле должно быть `go build github.com/hiddify/ray2sing/ray2sing`; обновите файл и запустите **новый** Run workflow (у нового — другой хеш коммита) |
 | `not enough arguments in call to readRetry.Wait` / `UDPEgressPoolOptions has no field or method EphemeralPorts` | сборка шла в графе зависимостей модуля `ray2sing`, а не ядра — форк новее его `sing`/`sing-tun` | в актуальной версии проверка идёт по import-path из `hiddify-core`; обновите файл и запустите новый Run workflow |
@@ -199,12 +204,12 @@ gh run watch
 | `has no CamouflageSecret` / `transport = &camouflageSecretRoundTripper` не найден в `oidc.go` | патч лёг не туда: форк sing-box или вендоренная библиотека не той версии | пришлите лог шага вендоринга |
 | `the old patch variant (client-level) is in effect` | исполняется старая копия workflow (r10 и раньше): обёртка ставилась на клиент `newHTTPClient`, через который XMLPOST не идёт | обновите файл и запустите **новый** Run workflow; в логе первого шага должно быть `workflow revision r11` |
 | `gh: Resource not accessible by integration` (HTTP 403) на шаге `Publish the APK as a Release` | токене прогона не разрешили запись: настройки репозитория ограничивают права Actions | Settings → Actions → General → Workflow permissions → **Read and write permissions**, затем новый запуск; APK при этом всё равно лежит в артефактах прогона |
-| `release openconnect-v5.9.15 already exists` | релиз с таким тегом создан вручную | ничего делать не нужно: шаг загружает файлы в существующий релиз через `--clobber`; сообщение появляется только в старых копиях workflow |
+| `release openconnect-v5.9.15-1.6 already exists` | релиз с таким тегом создан вручную | ничего делать не нужно: шаг загружает файлы в существующий релиз через `--clobber`; сообщение появляется только в старых копиях workflow |
 | `the prebuilt core aar was not replaced` | `android-apk-prepare` скачало предсобранное ядро, а пересборка его не заменила — в APK ушло бы ядро без `openconnect://` | шаг теперь падает именно на этом (в r13 и раньше сборка в такой ситуации оставалась зелёной); пришлите лог шага `Build the Go core from source over the prebuilt one` |
-| `::warning::camouflage_secret is not in the core aar` | ядро пересобралось, но в нём нет поля камуфляжа — патч sing-box не попал в сборку ядра | проверьте строки `CamouflageSecret` в логе шага вендоринга; если их нет — обновите файл workflow и запустите новый прогон |
+| `::error::camouflage_secret is not in the core aar` | ядро пересобралось, но в нём нет поля камуфляжа — патч sing-box не попал в сборку ядра | проверьте строки `CamouflageSecret` в логе шага вендоринга; если их нет — обновите файл workflow и запустите новый прогон |
 | шаг `Publish the APK as a Release` красный, но релиз на странице **есть**, в логе `cannot iterate over: string`, `could not parse expression` (r13 и раньше) или `Unknown JSON field: "prerelease"` (r14) | финальный информативный вывод падения `gh release view --jq` — он идёт **после** загрузки файлов и ничего не ломает; в r14 сломано было имя поля (`gh` называет его `isPrerelease`) | ничего не перезаливать: APK и `SHA256SUMS` уже в релизе; обновите `.github/workflows/build-apk.yml` (r15 и новее), если нужен зелёный прогон |
 | шаг `Patch sing-box and vendor the patched sing-openconnect` красный с `No such file or directory` на `hiddify-core/hiddify-core/v2/hcore/connectivity.go` | исполняется копия workflow **r17**: она запускала `git apply --directory=hiddify-core` из каталога `app/hiddify-core`, и git склеивал два префикса в `app/hiddify-core/hiddify-core/...` | обновите `.github/workflows/build-apk.yml` (r18 и новее) и запустите **новый** Run workflow; в логе первого шага должно быть `workflow revision r18` |
-| шаг `Patch sing-box and vendor the patched sing-openconnect` красный с `error: patch failed: hiddify-core/v2/hcore/connectivity.go:1` / `patch does not apply` | исполняется копия workflow **r17–r19**: её хунок искал строки рядом с `maxPing` по контексту, а в настоящем файле `maxPing` стоит на 115-й строке, и окружение там другое | обновите кит до r21 (`patches/hiddify-core-ping-threshold.patch` **и** `.github/workflows/build-apk.yml`) и запустите **новый** Run workflow; в логе первого шага должно быть `workflow revision r21` |
+| шаг `Patch sing-box and vendor the patched sing-openconnect` красный с `error: patch failed: hiddify-core/v2/hcore/connectivity.go:1` / `patch does not apply` | исполняется копия workflow **r17–r19**: её хунок искал строки рядом с `maxPing` по контексту, а в настоящем файле `maxPing` стоит на 115-й строке, и окружение там другое | это старая копия workflow: с r30 патч ядра — `patches/hiddify-core-url-test-timeout.patch`, а `connectivity.go` не трогается вовсе | обновите кит и запустите новый Run workflow; в логе первого шага должна быть строка `workflow revision r35` |
 | `the launcher icon step failed` / `logo/android is missing in the patches repository` | в репозитории нет каталога `logo` — его не залили (или залили не в корень) | положите `logo/android/` в корень репозитория рядом с `patches/`, закоммитьте и запустите **новый** Run workflow |
 | `::error::ic_launcher.xml is not the Eclipse adaptive icon` | в `res/mipmap-anydpi-v26/ic_launcher.xml` подменился файл — например, вы залили свою картинку не в `logo/android`, а прямо в `app`, и она осталась от прошлой сборки | проверьте, что в репозитории `logo/android/mipmap-anydpi-v26/ic_launcher.xml` содержит `@mipmap/ic_launcher_background`; сборка копирует именно этот файл |
 | `Error: Duplicate resources` и `[mipmap-hdpi-v4/ic_launcher] …ic_launcher.png` рядом с `…ic_launcher.webp` | исполняется копия workflow **r21**: она положила свои `.png` рядом с иконками Flutter в `.webp`, и aapt2 увидел два ресурса с одним именем | обновите `.github/workflows/build-apk.yml` до r22 — шаг сам удаляет `.webp` перед копированием и падает раньше Gradle, если дубль остался |
@@ -239,12 +244,12 @@ app/build/app/outputs/flutter-apk/…  ← те же APK под исходным
 ### Начиная с r12 тот же APK кладётся в Release
 
 Последний шаг job-а `Build` выполняет `gh release` и создаёт (или обновляет) релиз с
-тегом `openconnect-v5.9.15`: файлы `Hiddify-openconnect-arm64.apk`, остальные
+тегом `openconnect-v5.9.15-<номер сборки>` (сейчас `openconnect-v5.9.15-1.6`): файлы `Hiddify-openconnect-arm64.apk`, остальные
 архитектуры, `SHA256SUMS`. Отличия от артефакта:
 
 | | Артефакт прогона | Файл релиза |
 |---|---|---|
-| ссылка | только со страницы прогона, требует входа | постоянная `…/releases/download/openconnect-v5.9.15/…` |
+| ссылка | только со страницы прогона, требует входа | постоянная `…/releases/download/openconnect-v5.9.15-1.6/…` |
 | срок | 14 дней (`retention-days`) | пока не удалите релиз |
 | после нового прогона | появляется новый zip | файлы в том же релизе **заменяются** (`--clobber`), второго релиза не появляется |
 
@@ -267,13 +272,14 @@ APK на компьютере и передать на телефон (или `a
 
 1. Со страницы прогона скачать артефакт `hiddify-openconnect-apk-v5.9.15-<sha>.zip`,
    распаковать.
-2. В репозитории: **Releases → Draft a new release** → тег `openconnect-v5.9.15`
+2. В репозитории: **Releases → Draft a new release** → тег `openconnect-v5.9.15-<номер сборки>`
+   (сейчас `openconnect-v5.9.15-1.6`)
    (создать из коммита прогона) → загрузить перетаскиванием `Hiddify-openconnect-arm64.apk`
    и `SHA256SUMS` → поставить галочку **Set as a pre-release** → **Publish release**.
 3. Тот же результат из консоли (если стоит `gh` и вы залогинены):
 
 ```bash
-gh release create openconnect-v5.9.15 out/*.apk out/SHA256SUMS \
+gh release create openconnect-v5.9.15-1.6 out/*.apk out/SHA256SUMS \
   --title "Hiddify v5.9.15 + OpenConnect" --prerelease --generate-notes
 ```
 
@@ -306,6 +312,35 @@ aapt2 dump badging Hiddify-openconnect-arm64.apk | head -3      # ждём packa
 adb uninstall app.hiddify.com   # если официальный ещё стоит
 adb install -r Hiddify-openconnect-arm64.apk
 ```
+
+### Чтобы новые APK вставали поверх старых: свой ключ подписи
+
+Без своего ключа каждый запуск Actions подписывает APK заново созданным debug-ключом
+раннера. Подпись каждый раз другая, поэтому Android отказывается обновлять приложение —
+приходится удалять его, а вместе с ним профили.
+
+Свой ключ заводится один раз:
+
+```bash
+keytool -genkeypair -v -keystore hiddify-release.keystore -alias hiddify \
+  -keyalg RSA -keysize 4096 -validity 10000 -storepass 'ПАРОЛЬ' -keypass 'ПАРОЛЬ'
+base64 -w0 hiddify-release.keystore > hiddify-release.keystore.b64
+```
+
+Затем в репозитории: **Settings → Secrets and variables → Actions → New repository secret**,
+четыре секрета:
+
+| Секрет | Значение |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | содержимое `hiddify-release.keystore.b64` (одной строкой) |
+| `ANDROID_KEYSTORE_PASSWORD` | пароль хранилища (`-storepass`) |
+| `ANDROID_KEY_ALIAS` | `hiddify` (имя ключа, `-alias`) |
+| `ANDROID_KEY_PASSWORD` | пароль ключа (`-keypass`) |
+
+Файл `hiddify-release.keystore` в репозиторий не кладите и после заведения секретов удалите.
+Если секретов нет, сборка идёт как раньше — с предупреждением в логе шага «Sign with the
+permanent key». Первый APK с новым ключом ставится только после удаления предыдущего: подпись
+у него уже другая.
 
 ## Шаг 11. Проверить саму фичу
 
