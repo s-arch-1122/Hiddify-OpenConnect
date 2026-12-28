@@ -69,10 +69,10 @@ jobs:
       app_sha: ${{ steps.sha.outputs.app_sha }}
     steps:
       # prints the revision of this file into the log, so a stale copy in the repository
-      # cannot be mistaken for a fresh one: the value must be r36
+      # cannot be mistaken for a fresh one: the value must be r39
       - name: Workflow revision
         # quoted: an unquoted YAML scalar cannot contain ": " (the colon in "camouflage: …")
-        run: 'echo "workflow revision r36 — r35 plus: upstream commit 7a7f321 (PacketRearHeadroom) is applied on top of the pinned sing-openconnect"'
+        run: 'echo "workflow revision r39 — r36 plus: the hcore ping test runs last in verify, moves the upstream tests aside (they do not compile here) and prints the reason of any failure"'
 
       - name: Checkout the patches
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -379,26 +379,6 @@ jobs:
       # monitoring.TimeoutDelay (uint16 65535), and maxPing above it makes every dead proxy look
       # alive — r29 shipped exactly that and the build stayed green, because nothing ran the
       # package's tests. The test comes with the core patch and does not depend on the constant.
-      - name: The core ping limits pass their test
-        run: |
-          set -euo pipefail
-          cd app/hiddify-core
-          test -f v2/hcore/kit_connectivity_test.go || {
-            echo "::error::v2/hcore/kit_connectivity_test.go is missing — the core patch did not apply"
-            exit 1
-          }
-          go test ./v2/hcore -run 'TestPingLimitStaysBelowTheTimeoutSentinel' -count=1 \
-            -ldflags='-checklinkname=0'
-          echo "ok: the ping limits keep a failed test distinct from a working proxy"
-
-      # The gate for the converter: it checks the link parsing itself (the camouflage secret, the
-      # switches, the errors) and the steps above only check that the patched code compiles.
-      # -checklinkname=0 mirrors the core's own LDFLAGS in hiddify-core/Makefile
-      # ("-w -s -checklinkname=0 …"), which the android target passes to gomobile: the vendored
-      # sing-box links against runtime/pprof internals (experimental/libbox/internal/oomprofile),
-      # and a test binary without that flag is rejected with "invalid reference to
-      # runtime/pprof.parseProcSelfMaps". A failing test stops the run: a bare flag such as
-      # "?no_udp" once was read as false, and only the test noticed.
       - name: The patched converter passes its tests
         run: |
           set -euo pipefail
@@ -412,6 +392,44 @@ jobs:
           done
           go test -run 'OpenConnect' -count=1 -v -ldflags='-checklinkname=0' \
             github.com/hiddify/ray2sing/ray2sing
+
+      - name: The core ping limits pass their test
+        run: |
+          set -euo pipefail
+          cd app/hiddify-core
+          test -f v2/hcore/kit_connectivity_test.go || {
+            echo "::error::v2/hcore/kit_connectivity_test.go is missing — the core patch did not apply"
+            exit 1
+          }
+          # Upstream's own tests do not compile on this build target: keep_top_test.go refers to
+          # hotReloadSettings, freeTCPPort, socks and profile, and those helpers are not in the
+          # tree for linux (they sit in files under another build tag). The ping constants are
+          # in the package files, not in those tests, so the other test files are moved aside
+          # for this run and only our test is built.
+          stash="$RUNNER_TEMP/hcore-tests"
+          mkdir -p "$stash"
+          for f in v2/hcore/*_test.go; do
+            case "$f" in
+              v2/hcore/kit_connectivity_test.go) ;;
+              *) mv "$f" "$stash/" ;;
+            esac
+          done
+          log="$RUNNER_TEMP/hcore-test.log"
+          set +e
+          go test ./v2/hcore -run 'TestPingLimitStaysBelowTheTimeoutSentinel' -count=1 \
+            -ldflags='-checklinkname=0' > "$log" 2>&1
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "::error::go test ./v2/hcore failed with exit $status"
+            echo "--- lines with the reason:"
+            grep -nE '^#|\.go:[0-9]+:|cannot|undefined|missing|not enough|invalid|declared|unrecognized|requires go' "$log" | head -60 || true
+            echo "--- last 40 lines:"
+            tail -40 "$log"
+            exit "$status"
+          fi
+          echo "ok: the ping limits keep a failed test distinct from a working proxy"
+
 
   build:
     name: Build the APK
