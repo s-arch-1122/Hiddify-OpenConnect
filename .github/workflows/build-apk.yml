@@ -69,10 +69,10 @@ jobs:
       app_sha: ${{ steps.sha.outputs.app_sha }}
     steps:
       # prints the revision of this file into the log, so a stale copy in the repository
-      # cannot be mistaken for a fresh one: the value must be r35
+      # cannot be mistaken for a fresh one: the value must be r36
       - name: Workflow revision
         # quoted: an unquoted YAML scalar cannot contain ": " (the colon in "camouflage: …")
-        run: 'echo "workflow revision r35 — r34 plus: sing-openconnect is prepared by four git patches, the code-inserting python script is gone"'
+        run: 'echo "workflow revision r36 — r35 plus: upstream commit 7a7f321 (PacketRearHeadroom) is applied on top of the pinned sing-openconnect"'
 
       - name: Checkout the patches
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -219,6 +219,13 @@ jobs:
           trap 'rm -rf "$STAGE"' EXIT
           cp -r "$SOURCE/." "$STAGE/"
           chmod -R u+w "$STAGE"
+          # hiddify-sing-box needs openconnect.PacketRearHeadroom (upstream 7a7f321, dev branch
+          # only); SING_OPENCONNECT_VERSION is on main and lacks it
+          ( cd "$STAGE"
+            git apply --ignore-whitespace --check "$P/sing-openconnect-rear-headroom.patch"
+            git apply --ignore-whitespace "$P/sing-openconnect-rear-headroom.patch" )
+          grep -qs PacketRearHeadroom "$STAGE/packet_buffer.go" || {
+            echo "::error::the sing-openconnect rear headroom patch did not apply"; exit 1; }
           ( cd "$STAGE"
             git apply --ignore-whitespace --check "$P/sing-openconnect-camouflage.patch"
             git apply --ignore-whitespace "$P/sing-openconnect-camouflage.patch" )
@@ -560,6 +567,13 @@ jobs:
           trap 'rm -rf "$STAGE"' EXIT
           cp -r "$SOURCE/." "$STAGE/"
           chmod -R u+w "$STAGE"
+          # hiddify-sing-box needs openconnect.PacketRearHeadroom (upstream 7a7f321, dev branch
+          # only); SING_OPENCONNECT_VERSION is on main and lacks it
+          ( cd "$STAGE"
+            git apply --ignore-whitespace --check "$P/sing-openconnect-rear-headroom.patch"
+            git apply --ignore-whitespace "$P/sing-openconnect-rear-headroom.patch" )
+          grep -qs PacketRearHeadroom "$STAGE/packet_buffer.go" || {
+            echo "::error::the sing-openconnect rear headroom patch did not apply"; exit 1; }
           ( cd "$STAGE"
             git apply --ignore-whitespace --check "$P/sing-openconnect-camouflage.patch"
             git apply --ignore-whitespace "$P/sing-openconnect-camouflage.patch" )
