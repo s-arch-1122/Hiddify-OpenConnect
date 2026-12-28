@@ -33,12 +33,27 @@ concurrency:
 permissions:
   contents: read
 
+# Все внешние действия закреплены по SHA коммита: у сборки есть ключ подписи и право записи в
+# репозиторий, а тег вроде @v6 может переехать на другой коммит без следа в истории кита.
+# Обновление — вручную: взять SHA у тега (api.github.com/repos/OWNER/REPO/git/ref/tags/vN) и
+# заменить строку вместе с комментарием с номером версии.
 env:
   # CHANNEL is deliberately NOT set here. The app's Makefile uses it as a make variable
   # (prod → lib/main_prod.dart and the v<core.version> release of hiddify-core), and it is
   # passed on the make command lines below. As an environment variable it collides with
   # subosito/flutter-action, which takes the Flutter channel from $CHANNEL and then reports
   # "Unable to determine Flutter version for channel: prod".
+  # Наш собственный номер сборки. Основная версия — тег самого hiddify-app
+  # (inputs.ref, например v5.9.15), локальная — эта. В приложении и в именах
+  # артефактов они показываются вместе: «5.9.15 (1.3)». Меняется здесь, и в
+  # build-local.sh (переменная LOCAL_VERSION) — больше нигде.
+  LOCAL_VERSION: "1.6"
+  # Ревизия sing-openconnect, которую вендорим. Пусто — та, что закреплена в
+  # go.mod hiddify-sing-box (29757281, 29.09.2026). Указан коммит upstream от
+  # 19.12.2026: он на 13 коммитов новее, среди них «Fix stalled tunnel writes
+  # blocking dead peer detection» и «Fix sessions through proxied dialers» —
+  # то есть ровно про наш случай (туннель под прокси-диалером sing-box).
+  SING_OPENCONNECT_VERSION: "89c742e0821531676bad77d32587031b117f4351"
   FLUTTER_VERSION: 3.38.5
   # android/app/build.gradle: ndkVersion "28.2.13676358"
   NDK_VERSION: 28.2.13676358
@@ -54,15 +69,32 @@ jobs:
       app_sha: ${{ steps.sha.outputs.app_sha }}
     steps:
       # prints the revision of this file into the log, so a stale copy in the repository
-      # cannot be mistaken for a fresh one: the value must be r27
+      # cannot be mistaken for a fresh one: the value must be r35
       - name: Workflow revision
         # quoted: an unquoted YAML scalar cannot contain ": " (the colon in "camouflage: …")
-        run: 'echo "workflow revision r27 — r26 plus: openconnect links take bmtu= (X-CSTP-Base-MTU), the MTU the server derives the UDP packet size from; the CSTP request and response MTUs are logged"'
+        run: 'echo "workflow revision r35 — r34 plus: sing-openconnect is prepared by four git patches, the code-inserting python script is gone"'
 
       - name: Checkout the patches
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           path: patches-repo
+
+      # Наш номер сборки живёт в двух файлах: в env этого workflow (по нему идут
+      # versionName, имя артефакта и заголовок релиза) и в build-local.sh (по нему
+      # собирается APK на своей машине). Разошедшись, они дадут два APK с разными
+      # номерами при одинаковом коде — поэтому сверяем здесь, а не после сборки.
+      - name: The local build number is the same in both build paths
+        run: |
+          set -euo pipefail
+          wf_ver=$(sed -nE 's/^[[:space:]]*LOCAL_VERSION:[[:space:]]*"([^"]+)".*/\1/p' \
+                     patches-repo/.github/workflows/build-apk.yml | head -1)
+          sh_ver=$(sed -nE 's/^LOCAL_VERSION="\$\{LOCAL_VERSION:-([^}]+)\}".*/\1/p' \
+                     patches-repo/build-local.sh | head -1)
+          echo "workflow: '${wf_ver}'  build-local.sh: '${sh_ver}'"
+          [ -n "$wf_ver" ] || { echo "::error::LOCAL_VERSION is missing from the workflow env"; exit 1; }
+          [ -n "$sh_ver" ] || { echo "::error::LOCAL_VERSION is missing from build-local.sh"; exit 1; }
+          [ "$wf_ver" = "$sh_ver" ] || {
+            echo "::error::LOCAL_VERSION differs: workflow has $wf_ver, build-local.sh has $sh_ver"; exit 1; }
 
       # The .gitmodules of hiddify-app point at the submodules over SSH
       # (ssh://git@github.com/hiddify/hiddify-core, and inside the core
@@ -101,7 +133,7 @@ jobs:
           fi
 
       - name: Checkout Hiddify
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: hiddify/hiddify-app
           ref: ${{ inputs.ref }}
@@ -135,7 +167,7 @@ jobs:
           git -C app/hiddify-core/ray2sing apply "$P/ray2sing-openconnect.patch"
           test -f app/hiddify-core/ray2sing/ray2sing/openconnect.go
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: app/hiddify-core/go.mod
           cache-dependency-path: app/hiddify-core/go.sum
@@ -165,7 +197,14 @@ jobs:
           git -C "$SING_BOX" apply --ignore-whitespace "$P/hiddify-sing-box-camouflage.patch"
           grep -qs CamouflageSecret "$SING_BOX/option/openconnect.go" || {
             echo "::error::the sing-box camouflage patch did not apply"; exit 1; }
+          # Версия из env перебивает закреплённую форком: go get сам подставит
+          # псевдоверсию и допишет go.sum (сеть на раннере есть).
+          if [ -n "${SING_OPENCONNECT_VERSION:-}" ]; then
+            echo "sing-openconnect -> $SING_OPENCONNECT_VERSION"
+            GOFLAGS=-mod=mod go get "github.com/sagernet/sing-openconnect@${SING_OPENCONNECT_VERSION}"
+          fi
           go mod download github.com/sagernet/sing-openconnect
+          echo "sing-openconnect version: $(go list -m -f '{{.Version}}' github.com/sagernet/sing-openconnect)"
           # "|| true": under set -e a failing command substitution aborts the step right here,
           # with go's own message instead of the check below
           SOURCE="$(go list -m -f '{{.Dir}}' github.com/sagernet/sing-openconnect 2>/dev/null || true)"
@@ -198,36 +237,58 @@ jobs:
             git apply --ignore-whitespace "$P/sing-openconnect-dtls-mtu.patch" )
           grep -qs 'found := false' "$STAGE/dtls_mtu.go" || {
             echo "::error::the sing-openconnect DTLS MTU patch did not apply"; exit 1; }
-          # The server cannot tell why the client sent close_notify: the same journal line
-          # appears for a read failure, a write failure, an expired DPD or a deliberate close.
-          # This diagnostic edit logs every exit path of the DTLS channel into the app log so
-          # the next run reports a cause instead of a guess. Logging only, no behaviour change.
-          python3 "$P/sing-openconnect-dtls-logging.py" "$STAGE"
+          # Two patches, in this order. The first is the only edit that changes behaviour:
+          # without bmtu= in the link the base MTU comes from the kernel (IP_MTU / IPV6_MTU)
+          # instead of 1406, and it never announces more than the stock 1406. The second is
+          # diagnostics only: every exit path of the DTLS channel, the MTU numbers and the
+          # IPv6 threshold at debug level. The server cannot tell those paths apart — the same
+          # close_notify line appears for a read failure, a write failure, an expired DPD or a
+          # deliberate close — so the app log is the only place to see the cause.
+          ( cd "$STAGE"
+            git apply --ignore-whitespace --check "$P/sing-openconnect-auto-mtu.patch"
+            git apply --ignore-whitespace "$P/sing-openconnect-auto-mtu.patch" )
+          grep -qs 'detectEgressMTU' "$STAGE/cstp_client.go" || {
+            echo "::error::the sing-openconnect auto MTU patch did not apply"; exit 1; }
+          ( cd "$STAGE"
+            git apply --ignore-whitespace --check "$P/sing-openconnect-diagnostics.patch"
+            git apply --ignore-whitespace "$P/sing-openconnect-diagnostics.patch" )
           grep -qs 'DTLS channel terminated' "$STAGE/dtls_session.go" || {
             echo "::error::the DTLS diagnostic logging did not apply"; exit 1; }
-          # the core's connectivity rule: a slow ocserv handshake is not a dead proxy, and the
-          # pings keep running on a tunnel that is open but idle, so the status stays honest.
+          # The Go code in this tree comes from patches, and a misplaced line (f.client
+          # instead of client) once reached a manual review instead of a compiler. gofmt, go vet and the tests of the package run here, before the tree is
+          # vendored into the core.
+          test -z "$(gofmt -l "$STAGE"/*.go)" || {
+            echo "::error::gofmt reports unformatted files in sing-openconnect:"
+            gofmt -l "$STAGE"/*.go
+            exit 1
+          }
+          ( cd "$STAGE" && go vet . ) || {
+            echo "::error::go vet failed in sing-openconnect"; exit 1; }
+          ( cd "$STAGE" && go test -count=1 . ) || {
+            echo "::error::the sing-openconnect tests failed"; exit 1; }
+          # The URL test gets 20 s instead of the 5 s default: an OpenConnect proxy answers only
+          # after a TLS login and the CSTP negotiation, and the default cut that short, recording
+          # a working proxy as dead. The patch header starts at the repository root
+          # (b/hiddify-core/v2/config/builder.go), so it is applied from app/ as it is.
           #
-          # The patch header starts at the repository root (b/hiddify-core/v2/hcore/...), so it
-          # is applied from app/ as it is, with no --directory.
-          #
-          # --unidiff-zero: the maxPing hunk carries no context lines, only the line itself, so
-          # it does not depend on neighbouring comments at all. r17..r19 failed here for exactly
-          # that reason: each time the context I wrote did not match the file (wrong path, wrong
-          # comment text, wrong surrounding const block — the real file has 200+ lines and maxPing
-          # sits on line 115). git refuses context-less hunks unless this flag is given; with it,
-          # the line is matched by its own text and the hunk moved by offset when the file shifts.
-          # The builder hunk keeps its context: that is where the value sits among its siblings.
-          # The marker greps below are what makes a silent no-op impossible.
-          echo "core patch: $P/hiddify-core-ping-threshold.patch"
-          sha256sum "$P/hiddify-core-ping-threshold.patch"
-          grep -n 'maxPing' v2/hcore/connectivity.go | head -5
-          git -C .. apply --unidiff-zero --check "$P/hiddify-core-ping-threshold.patch"
-          git -C .. apply --unidiff-zero "$P/hiddify-core-ping-threshold.patch"
-          grep -qs 'maxPing     = 180000' v2/hcore/connectivity.go || {
-            echo "::error::the core ping threshold patch did not apply"; exit 1; }
-          grep -qs 'IdleTimeout:    badoption.Duration(time.Hour)' v2/config/builder.go || {
-            echo "::error::the core idle timeout patch did not apply"; exit 1; }
+          # Context lines only, no --unidiff-zero: the hunk is the monitoring options literal and
+          # the new value sits among its siblings, so the patch moves by offset with the file.
+          # r29 shipped a different patch here: maxPing 65000 -> 180000. That was wrong — a failed
+          # test is recorded as monitoring.TimeoutDelay, which is uint16 65535, so 65535 < 180000
+          # made every dead proxy look alive and pingTimedOut could never fire. The lever for a slow
+          # OpenConnect handshake is the test timeout itself. The marker greps below make a silent
+          # no-op impossible, and one of them pins maxPing back to 65000.
+          echo "core patch: $P/hiddify-core-url-test-timeout.patch"
+          sha256sum "$P/hiddify-core-url-test-timeout.patch"
+          git -C .. apply --check "$P/hiddify-core-url-test-timeout.patch"
+          git -C .. apply "$P/hiddify-core-url-test-timeout.patch"
+          grep -qs 'URLTestTimeout: badoption.Duration(time.Second \* 20)' v2/config/builder.go || {
+            echo "::error::the core URL test timeout patch did not apply"; exit 1; }
+          grep -qs 'maxPing     = 65000' v2/hcore/connectivity.go || {
+            echo "::error::maxPing must stay 65000: a failed test is uint16 65535 and anything above it reads as alive"; exit 1; }
+          # и сам файл не тронут: maxPing 65000 — инвариант, провал теста пишется как 65535
+          if [ -n "$(git -C .. diff --name-only -- hiddify-core/v2/hcore/connectivity.go)" ]; then
+            echo "::error::hiddify-core/v2/hcore/connectivity.go is modified: maxPing must stay 65000"; exit 1; fi
           rm -rf "$VENDOR"
           mkdir -p "$(dirname "$VENDOR")"
           cp -r "$STAGE" "$VENDOR"
@@ -307,6 +368,22 @@ jobs:
           go build github.com/sagernet/sing-box/protocol/openconnect
           echo "ok: sing-box protocol/openconnect and the vendored sing-openconnect compile"
 
+      # The ping limits are not a matter of taste: a failed URL test is recorded as
+      # monitoring.TimeoutDelay (uint16 65535), and maxPing above it makes every dead proxy look
+      # alive — r29 shipped exactly that and the build stayed green, because nothing ran the
+      # package's tests. The test comes with the core patch and does not depend on the constant.
+      - name: The core ping limits pass their test
+        run: |
+          set -euo pipefail
+          cd app/hiddify-core
+          test -f v2/hcore/kit_connectivity_test.go || {
+            echo "::error::v2/hcore/kit_connectivity_test.go is missing — the core patch did not apply"
+            exit 1
+          }
+          go test ./v2/hcore -run 'TestPingLimitStaysBelowTheTimeoutSentinel' -count=1 \
+            -ldflags='-checklinkname=0'
+          echo "ok: the ping limits keep a failed test distinct from a working proxy"
+
       # The gate for the converter: it checks the link parsing itself (the camouflage secret, the
       # switches, the errors) and the steps above only check that the patched code compiles.
       # -checklinkname=0 mirrors the core's own LDFLAGS in hiddify-core/Makefile
@@ -319,6 +396,13 @@ jobs:
         run: |
           set -euo pipefail
           cd app/hiddify-core
+          # the two files the patch adds must be gofmt-ed; a stray space shows up as a diff in
+          # every later patch that touches them
+          for f in ray2sing/ray2sing/openconnect.go ray2sing/ray2sing/h_openconnect_test.go; do
+            if [ -n "$(gofmt -l "$f")" ]; then
+              echo "::error::$f is not gofmt-ed"; gofmt -d "$f" | head -40; exit 1
+            fi
+          done
           go test -run 'OpenConnect' -count=1 -v -ldflags='-checklinkname=0' \
             github.com/hiddify/ray2sing/ray2sing
 
@@ -331,7 +415,7 @@ jobs:
       contents: write   # нужно ровно для одного шага — создать релиз с APK
     steps:
       - name: Checkout the patches
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           path: patches-repo
 
@@ -364,7 +448,7 @@ jobs:
           fi
 
       - name: Checkout Hiddify
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: hiddify/hiddify-app
           ref: ${{ inputs.ref }}
@@ -402,13 +486,13 @@ jobs:
           df -h
 
       - name: Set up Java
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: zulu
           java-version: 17
 
       - name: Set up the Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with:
           # the default also installs the legacy 'tools' package, which no longer exists
           packages: platform-tools
@@ -424,7 +508,7 @@ jobs:
           ls -d "$ANDROID_HOME"/ndk/* || true
           df -h
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: app/hiddify-core/go.mod
           cache-dependency-path: app/hiddify-core/go.sum
@@ -454,7 +538,14 @@ jobs:
           git -C "$SING_BOX" apply --ignore-whitespace "$P/hiddify-sing-box-camouflage.patch"
           grep -qs CamouflageSecret "$SING_BOX/option/openconnect.go" || {
             echo "::error::the sing-box camouflage patch did not apply"; exit 1; }
+          # Версия из env перебивает закреплённую форком: go get сам подставит
+          # псевдоверсию и допишет go.sum (сеть на раннере есть).
+          if [ -n "${SING_OPENCONNECT_VERSION:-}" ]; then
+            echo "sing-openconnect -> $SING_OPENCONNECT_VERSION"
+            GOFLAGS=-mod=mod go get "github.com/sagernet/sing-openconnect@${SING_OPENCONNECT_VERSION}"
+          fi
           go mod download github.com/sagernet/sing-openconnect
+          echo "sing-openconnect version: $(go list -m -f '{{.Version}}' github.com/sagernet/sing-openconnect)"
           # "|| true": under set -e a failing command substitution aborts the step right here,
           # with go's own message instead of the check below
           SOURCE="$(go list -m -f '{{.Dir}}' github.com/sagernet/sing-openconnect 2>/dev/null || true)"
@@ -487,36 +578,46 @@ jobs:
             git apply --ignore-whitespace "$P/sing-openconnect-dtls-mtu.patch" )
           grep -qs 'found := false' "$STAGE/dtls_mtu.go" || {
             echo "::error::the sing-openconnect DTLS MTU patch did not apply"; exit 1; }
-          # The server cannot tell why the client sent close_notify: the same journal line
-          # appears for a read failure, a write failure, an expired DPD or a deliberate close.
-          # This diagnostic edit logs every exit path of the DTLS channel into the app log so
-          # the next run reports a cause instead of a guess. Logging only, no behaviour change.
-          python3 "$P/sing-openconnect-dtls-logging.py" "$STAGE"
+          # Two patches, in this order. The first is the only edit that changes behaviour:
+          # without bmtu= in the link the base MTU comes from the kernel (IP_MTU / IPV6_MTU)
+          # instead of 1406, and it never announces more than the stock 1406. The second is
+          # diagnostics only: every exit path of the DTLS channel, the MTU numbers and the
+          # IPv6 threshold at debug level. The server cannot tell those paths apart — the same
+          # close_notify line appears for a read failure, a write failure, an expired DPD or a
+          # deliberate close — so the app log is the only place to see the cause.
+          ( cd "$STAGE"
+            git apply --ignore-whitespace --check "$P/sing-openconnect-auto-mtu.patch"
+            git apply --ignore-whitespace "$P/sing-openconnect-auto-mtu.patch" )
+          grep -qs 'detectEgressMTU' "$STAGE/cstp_client.go" || {
+            echo "::error::the sing-openconnect auto MTU patch did not apply"; exit 1; }
+          ( cd "$STAGE"
+            git apply --ignore-whitespace --check "$P/sing-openconnect-diagnostics.patch"
+            git apply --ignore-whitespace "$P/sing-openconnect-diagnostics.patch" )
           grep -qs 'DTLS channel terminated' "$STAGE/dtls_session.go" || {
             echo "::error::the DTLS diagnostic logging did not apply"; exit 1; }
-          # the core's connectivity rule: a slow ocserv handshake is not a dead proxy, and the
-          # pings keep running on a tunnel that is open but idle, so the status stays honest.
+          # The URL test gets 20 s instead of the 5 s default: an OpenConnect proxy answers only
+          # after a TLS login and the CSTP negotiation, and the default cut that short, recording
+          # a working proxy as dead. The patch header starts at the repository root
+          # (b/hiddify-core/v2/config/builder.go), so it is applied from app/ as it is.
           #
-          # The patch header starts at the repository root (b/hiddify-core/v2/hcore/...), so it
-          # is applied from app/ as it is, with no --directory.
-          #
-          # --unidiff-zero: the maxPing hunk carries no context lines, only the line itself, so
-          # it does not depend on neighbouring comments at all. r17..r19 failed here for exactly
-          # that reason: each time the context I wrote did not match the file (wrong path, wrong
-          # comment text, wrong surrounding const block — the real file has 200+ lines and maxPing
-          # sits on line 115). git refuses context-less hunks unless this flag is given; with it,
-          # the line is matched by its own text and the hunk moved by offset when the file shifts.
-          # The builder hunk keeps its context: that is where the value sits among its siblings.
-          # The marker greps below are what makes a silent no-op impossible.
-          echo "core patch: $P/hiddify-core-ping-threshold.patch"
-          sha256sum "$P/hiddify-core-ping-threshold.patch"
-          grep -n 'maxPing' v2/hcore/connectivity.go | head -5
-          git -C .. apply --unidiff-zero --check "$P/hiddify-core-ping-threshold.patch"
-          git -C .. apply --unidiff-zero "$P/hiddify-core-ping-threshold.patch"
-          grep -qs 'maxPing     = 180000' v2/hcore/connectivity.go || {
-            echo "::error::the core ping threshold patch did not apply"; exit 1; }
-          grep -qs 'IdleTimeout:    badoption.Duration(time.Hour)' v2/config/builder.go || {
-            echo "::error::the core idle timeout patch did not apply"; exit 1; }
+          # Context lines only, no --unidiff-zero: the hunk is the monitoring options literal and
+          # the new value sits among its siblings, so the patch moves by offset with the file.
+          # r29 shipped a different patch here: maxPing 65000 -> 180000. That was wrong — a failed
+          # test is recorded as monitoring.TimeoutDelay, which is uint16 65535, so 65535 < 180000
+          # made every dead proxy look alive and pingTimedOut could never fire. The lever for a slow
+          # OpenConnect handshake is the test timeout itself. The marker greps below make a silent
+          # no-op impossible, and one of them pins maxPing back to 65000.
+          echo "core patch: $P/hiddify-core-url-test-timeout.patch"
+          sha256sum "$P/hiddify-core-url-test-timeout.patch"
+          git -C .. apply --check "$P/hiddify-core-url-test-timeout.patch"
+          git -C .. apply "$P/hiddify-core-url-test-timeout.patch"
+          grep -qs 'URLTestTimeout: badoption.Duration(time.Second \* 20)' v2/config/builder.go || {
+            echo "::error::the core URL test timeout patch did not apply"; exit 1; }
+          grep -qs 'maxPing     = 65000' v2/hcore/connectivity.go || {
+            echo "::error::maxPing must stay 65000: a failed test is uint16 65535 and anything above it reads as alive"; exit 1; }
+          # и сам файл не тронут: maxPing 65000 — инвариант, провал теста пишется как 65535
+          if [ -n "$(git -C .. diff --name-only -- hiddify-core/v2/hcore/connectivity.go)" ]; then
+            echo "::error::hiddify-core/v2/hcore/connectivity.go is modified: maxPing must stay 65000"; exit 1; fi
           rm -rf "$VENDOR"
           mkdir -p "$(dirname "$VENDOR")"
           cp -r "$STAGE" "$VENDOR"
@@ -627,7 +728,8 @@ jobs:
           if [ "${markers:-0}" -gt 0 ]; then
             echo "ok: the core aar carries camouflage_secret ($markers occurrences)"
           else
-            echo "::warning::camouflage_secret is not in the core aar — the camouflage secret would not reach the server"
+            echo "::error::camouflage_secret is not in the core aar — every request would go out without the secret"
+            exit 1
           fi
           df -h
 
@@ -689,6 +791,65 @@ jobs:
             echo "::error::R.drawable.ic_launcher_foreground would be undefined, BoxService.kt will not compile"; exit 1; }
           echo "ok: R.drawable.ic_launcher_foreground is defined (the service notification icon)"
 
+      # Версия в самом приложении: android/app/build.gradle берёт versionName из
+      # flutterVersionName (это version из pubspec.yaml, то есть ровно тег hiddify-app).
+      # Дописываем к нему наш номер в скобках. pubspec не трогаем: скобки в его
+      # version недопустимы, а строка versionName в gradle — допустима и видна
+      # в «О приложении» и в настройках Android.
+      - name: Our own build number in the app version
+        working-directory: app
+        env:
+          LOCAL_VERSION: ${{ env.LOCAL_VERSION }}
+        run: |
+          set -euo pipefail
+          gradle=android/app/build.gradle
+          test -f "$gradle" || { echo "::error::$gradle not found"; exit 1; }
+          want="versionName flutterVersionName + \" ($LOCAL_VERSION)\""
+          if grep -Fq "$want" "$gradle"; then
+            echo "already carries our number: $want"
+          else
+            # -E и закрывающие .*: строка может нести уже дописанный ранее номер
+            # («+ \" (1.2)\"»), и подъём версии должен её заменять, а не падать
+            grep -Eq '^[[:space:]]*versionName flutterVersionName([[:space:]]|$)' "$gradle" || {
+              echo "::error::android/app/build.gradle: 'versionName flutterVersionName' not found — upstream changed it"; exit 1; }
+            sed -i -E "s|^([[:space:]]*)versionName flutterVersionName.*\$|\1$want|" "$gradle"
+            grep -Fq "$want" "$gradle" || { echo "::error::versionName was not patched"; exit 1; }
+          fi
+          grep -n 'versionName' "$gradle"
+
+      # Постоянный ключ подписи. Без него каждый раннер заводит свой debug-ключ, и новый
+      # APK не встаёт поверх предыдущего: Android видит другую подпись и требует сначала
+      # удалить приложение — вместе с профилями. Патчить build.gradle не нужно: он сам берёт
+      # android/key.properties, если файл есть (`hasKeyStore`), и подписывает release-сборку
+      # этим ключом. Секреты не печатаются: в лог идут только имя ключа и отпечаток.
+      - name: Sign with the permanent key
+        working-directory: app
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "::warning::ANDROID_KEYSTORE_BASE64 не задан: APK подпишется свежим debug-ключом раннера и не встанет поверх прошлой сборки"
+            exit 0
+          fi
+          keystore="$RUNNER_TEMP/hiddify-release.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          chmod 600 "$keystore"
+          cat > android/key.properties <<EOF
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          storeFile=${keystore}
+          EOF
+          chmod 600 android/key.properties
+          # -storepass:env: пароль не попадает в список процессов раннера
+          keytool -list -keystore "$keystore" -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            -alias "$ANDROID_KEY_ALIAS" >/dev/null
+          echo "ok: release signing key is in place"
+
       - name: Build the APK
         working-directory: app
         run: |
@@ -738,16 +899,16 @@ jobs:
 
       - name: Keep the toolchain log
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: toolchain-log-${{ inputs.ref }}-${{ needs.verify.outputs.app_sha }}
           path: toolchain.txt
           if-no-files-found: ignore
           retention-days: 14
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: hiddify-openconnect-apk-${{ inputs.ref }}-${{ needs.verify.outputs.app_sha }}
+          name: hiddify-openconnect-apk-${{ inputs.ref }} (${{ env.LOCAL_VERSION }})-${{ needs.verify.outputs.app_sha }}
           path: out/
           if-no-files-found: error
           retention-days: 14
@@ -760,21 +921,24 @@ jobs:
           # the ref reaches the shell through the environment, not through the template: a quote
           # or a "$(" inside the value would otherwise become part of the script
           REF: ${{ inputs.ref }}
-          TAG: openconnect-${{ inputs.ref }}
+          # Тег несёт наш номер сборки: иначе 1.5 перезаписала бы файлы 1.4 в том же релизе
+          # (--clobber), а заголовок и описание остались бы от первой заливки.
+          TAG: openconnect-${{ inputs.ref }}-${{ env.LOCAL_VERSION }}
+          LOCAL_VERSION: ${{ env.LOCAL_VERSION }}
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
           ls -l out
           if ! ls out/*.apk >/dev/null 2>&1; then
             echo "::error::no apk in out/ — публикация не нужна, сборка всё равно упадёт"; exit 1; fi
-          notes="Hiddify ${REF} с поддержкой openconnect://: патченный ray2sing, sing-box и sing-openconnect (камуфляж ocserv). Подпись debug-ключом, пакет app.hiddify.com, conflicts с официальным Hiddify."
+          notes="Hiddify ${REF} (${LOCAL_VERSION}) с поддержкой openconnect://: патченный ray2sing, sing-box и sing-openconnect (камуфляж ocserv). Подпись debug-ключом, пакет app.hiddify.com, conflicts с официальным Hiddify."
           # повторный прогон не создаёт второй релиз, а заменяет файлы в существующем; заодно
           # не нужен отдельный "gh release view": его сетевой сбой уводил бы в ветку create
           if gh release upload "$TAG" out/*.apk out/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"; then
             echo "release $TAG уже был — файлы заменены"
           else
             gh release create "$TAG" out/*.apk out/SHA256SUMS \
-              --title "Hiddify ${REF} + OpenConnect" \
+              --title "Hiddify ${REF} (${LOCAL_VERSION}) + OpenConnect" \
               --notes "$notes" \
               --prerelease --target "$GITHUB_SHA" \
               --repo "$GITHUB_REPOSITORY"
