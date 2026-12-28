@@ -1,0 +1,36 @@
+diff --git a/esp_packet.go b/esp_packet.go
+index 6a3da13..57e9d87 100644
+--- a/esp_packet.go
++++ b/esp_packet.go
+@@ -18,10 +18,11 @@ import (
+ )
+ 
+ const (
+-	espFixedHeaderSize = 8 + aes.BlockSize
+-	espIPv4NextHeader  = 4
+-	espLZONextHeader   = 5
+-	espIPv6NextHeader  = 41
++	espFixedHeaderSize    = 8 + aes.BlockSize
++	espMaximumTrailerSize = aes.BlockSize - 1 + 2 + sha256.Size/2
++	espIPv4NextHeader     = 4
++	espLZONextHeader      = 5
++	espIPv6NextHeader     = 41
+ )
+ 
+ var (
+diff --git a/packet_buffer.go b/packet_buffer.go
+index 68fc716..1a30e70 100644
+--- a/packet_buffer.go
++++ b/packet_buffer.go
+@@ -8,7 +8,10 @@ import (
+ 	E "github.com/sagernet/sing/common/exceptions"
+ )
+ 
+-const PacketHeadroom = espFixedHeaderSize
++const (
++	PacketHeadroom     = espFixedHeaderSize
++	PacketRearHeadroom = espMaximumTrailerSize
++)
+ 
+ func newPacketBuffer(payloadSize int) *buf.Buffer {
+ 	packetBuffer := buf.NewSize(PacketHeadroom + payloadSize)
