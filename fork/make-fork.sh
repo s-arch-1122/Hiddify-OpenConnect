@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Собирает форк sing-openconnect из upstream и правок кита: один коммит на одну тему.
-# Правки берутся из patches/: четыре готовых патча накладываются по порядку.
+# Правки берутся из patches/: пять готовых патчей накладываются по порядку.
 # Запускать на машине, где есть git, go и gofmt; результат — обычный репозиторий,
 # который можно запушить к себе и дальше держать правки коммитами, а не патчами.
 #
@@ -38,22 +38,26 @@ commit() { # $1 = сообщение
   printf '   %s\n' "$(git -C "$DEST" log -1 --format='%h %s')"
 }
 
-say "1/4 секрет камуфляжа"
+say "0/5 запас в хвосте пакета (из ветки dev)"
+git -C "$DEST" apply "$KIT/patches/sing-openconnect-rear-headroom.patch"
+commit "Add packet rear headroom (upstream 7a7f321)"
+
+say "1/5 секрет камуфляжа"
 git -C "$DEST" apply "$KIT/patches/sing-openconnect-camouflage.patch"
 gofmt -w "$DEST/options.go" "$DEST/oidc.go" "$DEST/camouflage_secret_test.go"
 commit "camouflage secret: raw query value, sent only to the server host, hidden in errors"
 
-say "2/4 проба MTU DTLS"
+say "2/5 проба MTU DTLS"
 git -C "$DEST" apply "$KIT/patches/sing-openconnect-dtls-mtu.patch"
 gofmt -w "$DEST/dtls_mtu.go"
 commit "DTLS MTU probe: 200 ms window, three tries, a failed probe is not fatal"
 
-say "3/4 автоопределение MTU (поведение)"
+say "3/5 автоопределение MTU (поведение)"
 git -C "$DEST" apply "$KIT/patches/sing-openconnect-auto-mtu.patch"
 gofmt -w "$DEST/cstp_client.go" "$DEST/mtu_egress_linux.go" "$DEST/mtu_egress_other.go"
 commit "auto MTU: take the egress interface MTU from the kernel when bmtu is not set"
 
-say "4/4 диагностика (журнал)"
+say "4/5 диагностика (журнал)"
 git -C "$DEST" apply "$KIT/patches/sing-openconnect-diagnostics.patch"
 gofmt -w "$DEST/dtls_session.go" "$DEST/dtls_rekey.go" "$DEST/cstp_client.go"
 commit "diagnostics: log every DTLS exit path, MTU numbers and the IPv6 threshold at debug level"
